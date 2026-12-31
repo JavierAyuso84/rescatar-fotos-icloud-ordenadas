@@ -1,4 +1,4 @@
-"""Sacar fotos de iCloud 1.0
+"""Sacar fotos de iCloud 1.1
 
 Programa sencillo en dos pasos, pensado para quien no controla mucho
 de informática:
@@ -15,7 +15,13 @@ de informática:
            nada del paso 1.
 
 El programa nunca borra fotos ni vídeos de iCloud ni de la carpeta
-de origen.
+de origen. Antes del Paso 1 avisa si detecta fotos o vídeos que solo
+están en la nube sin descargar en Windows, sin abrirlos para no
+forzar una descarga masiva, y deja abrir la carpeta para marcar
+«Mantener siempre en este dispositivo» o seguir igualmente.
+
+No puede instalar iCloud, iniciar sesión con la cuenta de Apple ni
+activar «Fotos de iCloud» por ti, y nunca pide tu contraseña.
 
 La lógica de fechas (EXIF, JSON de Google Takeout, fecha de vídeo y
 fecha en el nombre), de formatos de foto/vídeo y de conversión HEIC
@@ -39,7 +45,7 @@ import time
 from datetime import datetime, timedelta
 from pathlib import Path
 
-VERSION = "1.0"
+VERSION = "1.1"
 CARPETA_CONVERTIDAS = "Convertidas JPG"
 CONVERT = {"heic", "heif"}
 # Cualquier foto habitual entra. En el paso 1 todo se copia tal cual;
@@ -65,6 +71,121 @@ VIDEO = {
     "mj2", "insv", "lrv",
 }
 IGNORE_NAMES = {"desktop.ini", "thumbs.db", ".ds_store"}
+
+# Atributos de archivo de Windows para archivos de nube que aún no
+# están descargados en el ordenador (marcadores). Solo se leen los
+# atributos, nunca el contenido, para no forzar la descarga.
+FILE_ATTRIBUTE_OFFLINE = 0x1000
+FILE_ATTRIBUTE_RECALL_ON_OPEN = 0x40000
+FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS = 0x400000
+FILE_ATTRIBUTE_PINNED = 0x80000
+FILE_ATTRIBUTE_UNPINNED = 0x100000
+ATRIBUTOS_SIN_DESCARGAR = (
+    FILE_ATTRIBUTE_OFFLINE
+    | FILE_ATTRIBUTE_RECALL_ON_OPEN
+    | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS
+)
+
+
+def windows_file_attributes(path):
+    """Atributos de Windows de un archivo, o None si no se saben.
+
+    Fuera de Windows devuelve None sin fallar. No abre el archivo:
+    así no se fuerza la descarga de un marcador de iCloud.
+    """
+    try:
+        attrs = os.stat(path).st_file_attributes
+        return int(attrs)
+    except Exception:
+        pass
+    if os.name != "nt":
+        return None
+    try:
+        import ctypes
+        kernel32 = ctypes.windll.kernel32
+        attrs = kernel32.GetFileAttributesW(str(path))
+        if attrs == 0xFFFFFFFF:  # INVALID_FILE_ATTRIBUTES
+            return None
+        return int(attrs)
+    except Exception:
+        return None
+
+
+def cloud_placeholder(path, attrs=None):
+    """True si el archivo parece estar solo en la nube, sin descargar.
+
+    Función pura si se pasan `attrs` (para pruebas). PINNED/UNPINNED
+    solos no cuentan como sin descargar: solo informan de la marca
+    «Mantener siempre» y un archivo puede estar descargado sin ella.
+    """
+    if attrs is None:
+        attrs = windows_file_attributes(path)
+    if attrs is None:
+        return False
+    return bool(int(attrs) & ATRIBUTOS_SIN_DESCARGAR)
+
+
+def config_path():
+    """Archivo donde recordar las últimas carpetas elegidas.
+
+    Solo guarda dos rutas de carpeta, nunca contraseñas ni datos de
+    la cuenta de Apple. Si no se puede guardar, el programa sigue
+    igual sin recordar nada.
+    """
+    override = os.environ.get("SACAR_FOTOS_CONFIG")
+    if override:
+        return Path(override)
+    if os.name == "nt" and os.environ.get("APPDATA"):
+        return Path(os.environ["APPDATA"]) / "SacarFotosICloud" / "config.json"
+    return Path.home() / ".sacar-fotos-icloud.json"
+
+
+def cargar_ultimas_carpetas():
+    """(origen, destino) recordados si siguen existiendo, o ('', '')."""
+    try:
+        data = json.loads(config_path().read_text(encoding="utf-8"))
+        origen = str(data.get("origen", "") or "")
+        destino = str(data.get("destino", "") or "")
+        return (origen if origen and Path(origen).is_dir() else "",
+                destino if destino and Path(destino).is_dir() else "")
+    except Exception:
+        return "", ""
+
+
+def guardar_ultimas_carpetas(origen, destino):
+    try:
+        ruta = config_path()
+        ruta.parent.mkdir(parents=True, exist_ok=True)
+        ruta.write_text(json.dumps(
+            {"origen": origen or "", "destino": destino or ""},
+            ensure_ascii=False, indent=2), encoding="utf-8")
+        return True
+    except Exception:
+        return False
+
+
+def carpetas_icloud_habituales(home=None):
+    """Rutas habituales de la carpeta de fotos de iCloud en Windows."""
+    home = Path(home) if home else Path.home()
+    return [
+        home / "Pictures" / "iCloud Photos" / "Downloads",
+        home / "Pictures" / "iCloud Photos",
+        home / "Imágenes" / "iCloud Photos" / "Downloads",
+        home / "Imágenes" / "iCloud Photos",
+        home / "iCloudDrive" / "Photos",
+        home / "iCloud Drive" / "Photos",
+    ]
+
+
+def proponer_carpeta_icloud(home=None):
+    """Primera carpeta habitual de iCloud que exista, o ''."""
+    for cand in carpetas_icloud_habituales(home):
+        try:
+            if cand.is_dir():
+                return str(cand)
+        except Exception:
+            continue
+    return ""
 
 # Pillow y pillow-heif hacen falta para leer fechas EXIF y convertir.
 # Si faltan, el programa lo dice claro y no se queda pillado: el
@@ -235,6 +356,7 @@ class Item:
                      "vídeo" if ext(path) in VIDEO else "copiar")
         self.date = None
         self.source = "Sin fecha"
+        self.sin_descargar = False
 
     @property
     def folder(self):
@@ -285,12 +407,21 @@ def scan(origin, exclude=()):
             if p.is_symlink():
                 excluded.append((p, "enlace, no se sigue"))
             elif ext(p) in CONVERT | COPY_PHOTO | VIDEO:
-                items.append(Item(p))
+                it = Item(p)
+                # Detectar sin descargar antes de leer fechas: abrir
+                # un marcador forzaría a Windows/iCloud a bajarlo.
+                it.sin_descargar = cloud_placeholder(p)
+                items.append(it)
             else:
                 ignored += 1
     cache = {}
     for it in items:
-        it.date, it.source = photo_date(it.path, cache)
+        if it.sin_descargar:
+            # No abrirlo: fecha solo por el nombre, o «Sin fecha».
+            it.date = filename_date(it.path.name)
+            it.source = "Nombre" if it.date else "Sin fecha"
+        else:
+            it.date, it.source = photo_date(it.path, cache)
     # Vídeo de Live Photo sin fecha propia: hereda la de su foto pareja.
     photos = {(it.path.parent, it.path.stem.lower()): it
               for it in items if it.kind != "vídeo" and it.date}
@@ -316,6 +447,45 @@ def total_size(items):
 def size_text(size):
     gb = size / 1024 ** 3
     return f"{gb:.2f} GB" if gb >= 0.1 else f"{size / 1024 ** 2:.0f} MB"
+
+
+def items_sin_descargar(items):
+    return [i for i in items if getattr(i, "sin_descargar", False)]
+
+
+def aviso_sin_descargar(items, max_ejemplos=5):
+    """Texto en lenguaje llano si hay archivos solo en la nube, o ''."""
+    pendientes = items_sin_descargar(items)
+    if not pendientes:
+        return ""
+    size = total_size(pendientes)
+    lines = [
+        f"Ojo: {len(pendientes)} de {len(items)} fotos o vídeos "
+        f"parecen estar solo en iCloud, sin descargar en este "
+        f"ordenador ({size_text(size)}).",
+        "",
+        "Si sigues así, Windows/iCloud intentará descargarlos al "
+        "copiarlos: puede tardar mucho y alguno puede fallar. Los "
+        "que fallen se saltarán y quedarán en la lista final; el "
+        "resto seguirá.",
+        "",
+        "Lo fácil y seguro: abre la carpeta de iCloud, selecciona "
+        "las fotos y vídeos, clic derecho y «Mantener siempre en "
+        "este dispositivo» o «Descargar ahora». Espera a que "
+        "termine y vuelve a pulsar el Paso 1.",
+        "",
+        "Ejemplos sin descargar:",
+    ]
+    for it in pendientes[:max_ejemplos]:
+        lines.append(f"• {it.path.name}")
+    if len(pendientes) > max_ejemplos:
+        lines.append(f"• … y {len(pendientes) - max_ejemplos} más")
+    lines += [
+        "",
+        "Este programa no puede iniciar sesión en iCloud ni activar "
+        "«Fotos de iCloud» por ti, y nunca te pedirá tu contraseña.",
+    ]
+    return "\n".join(lines)
 
 
 def free_space(dest):
@@ -429,7 +599,14 @@ def procesar(items, dest_root, convertir, progress=None):
                 if not cand.exists() and key not in used:
                     break
                 if cand.exists() and key not in used and (
-                        es_conversion or same_content(it.path, cand)):
+                        es_conversion
+                        # Sin descargar: no leerlo para comparar y
+                        # forzar la descarga; mismo nombre y tamaño
+                        # cuenta como ya estaba.
+                        or (getattr(it, "sin_descargar", False)
+                            and cand.stat().st_size
+                            == it.path.stat().st_size)
+                        or same_content(it.path, cand)):
                     used.add(key)
                     ya_estaba = True
                     break
@@ -517,6 +694,10 @@ def resumen_previo(paso, items, excluded, dest):
     if excluded:
         lines.append(f"• {len(excluded)} excluidos sin tocar "
                      "(enlaces o carpetas ya organizadas)")
+    if paso == 1:
+        aviso = aviso_sin_descargar(items)
+        if aviso:
+            lines += ["", aviso]
     libre = free_space(dest)
     if libre is not None:
         lines.append(f"• Espacio libre en ese disco: {size_text(libre)}")
@@ -607,6 +788,19 @@ def main():
     root.minsize(700, 680)
     origen_var, destino_var = tk.StringVar(), tk.StringVar()
     state = {"errors": [], "running": False}
+    # Facilidades seguras: recordar las últimas carpetas y proponer
+    # la carpeta habitual de iCloud si existe. Solo rutas, nada de
+    # contraseñas. Si algo falla, se eligen a mano como siempre.
+    ultimo_origen, ultimo_destino = cargar_ultimas_carpetas()
+    carpeta_propuesta = ""
+    if ultimo_origen:
+        origen_var.set(ultimo_origen)
+    else:
+        carpeta_propuesta = proponer_carpeta_icloud()
+        if carpeta_propuesta:
+            origen_var.set(carpeta_propuesta)
+    if ultimo_destino:
+        destino_var.set(ultimo_destino)
 
     frm = ttk.Frame(root, padding=14)
     frm.pack(fill="both", expand=True)
@@ -640,13 +834,20 @@ def main():
         "ordenado y solo las HEIC convertidas a JPG. Los vídeos se "
         "copian tal cual, sin convertir.\n"
         "Este programa nunca borra fotos ni vídeos de iCloud ni de la "
-        "carpeta de origen."
+        "carpeta de origen. Antes del Paso 1 te avisará si detecta "
+        "fotos o vídeos sin descargar y te dejará abrir la carpeta "
+        "para marcar «Mantener siempre en este dispositivo». No "
+        "puede iniciar sesión en iCloud por ti ni te pedirá tu "
+        "contraseña."
     )).grid(row=1, column=0, sticky="w", pady=(0, 10))
 
     def fila(r, texto_boton, var):
-        ttk.Button(frm, text=texto_boton,
-                   command=lambda: var.set(
-                       filedialog.askdirectory() or var.get())
+        def elegir():
+            elegida = filedialog.askdirectory() or var.get()
+            var.set(elegida)
+            guardar_ultimas_carpetas(origen_var.get().strip(),
+                                     destino_var.get().strip())
+        ttk.Button(frm, text=texto_boton, command=elegir
                    ).grid(row=r, column=0, sticky="w", pady=3)
         ttk.Entry(frm, textvariable=var).grid(
             row=r + 1, column=0, sticky="ew", pady=(0, 8))
@@ -671,22 +872,66 @@ def main():
 
     btns = ttk.Frame(frm)
     btns.grid(row=10, column=0, sticky="w")
+    open_origen_btn = ttk.Button(btns, text="Abrir carpeta de iCloud")
+    open_origen_btn.pack(side="left")
     open_btn = ttk.Button(btns, text="Abrir carpeta de destino",
                           state="disabled")
-    open_btn.pack(side="left")
+    open_btn.pack(side="left", padx=6)
     copy_btn = ttk.Button(btns, text="Copiar lista de errores",
                           state="disabled")
-    copy_btn.pack(side="left", padx=6)
+    copy_btn.pack(side="left")
 
     def say(txt):
         log.insert("end", txt + "\n")
         log.see("end")
+
+    if carpeta_propuesta:
+        say("He encontrado tu carpeta habitual de iCloud y la he "
+            f"puesto como origen:\n{carpeta_propuesta}\n"
+            "Si no es esa, cámbiala con el botón 1.")
+    elif ultimo_origen or ultimo_destino:
+        say("He puesto las últimas carpetas que elegiste. "
+            "Cámbialas con los botones 1 y 2 si quieres otras.")
 
     if not PIL_OK:
         say("Aviso: faltan Pillow/pillow-heif y así no se pueden "
             "convertir las HEIC ni leer todas las fechas.\n"
             "Cierra el programa y ábrelo con Iniciar.bat, que los "
             f"instala solo la primera vez.\nDetalle: {PIL_ERROR}")
+
+    def abrir_carpeta(ruta, titulo):
+        if ruta and Path(ruta).exists():
+            try:
+                os.startfile(ruta)  # Windows
+                return True
+            except Exception as e:
+                messagebox.showinfo(
+                    titulo,
+                    f"No se pudo abrir sola. Ábrela tú:\n{ruta}\n\n{e}")
+                return False
+        return False
+
+    def abrir_origen():
+        o = origen_var.get().strip()
+        if abrir_carpeta(o, "Abrir carpeta de iCloud"):
+            status.configure(
+                text="Carpeta de iCloud abierta en el Explorador.")
+            return
+        propuesta = proponer_carpeta_icloud()
+        if propuesta and propuesta != o:
+            origen_var.set(propuesta)
+            guardar_ultimas_carpetas(propuesta, destino_var.get().strip())
+            say("He puesto tu carpeta habitual de iCloud como "
+                f"origen:\n{propuesta}")
+            if abrir_carpeta(propuesta, "Abrir carpeta de iCloud"):
+                return
+        messagebox.showinfo(
+            "Abrir carpeta de iCloud",
+            "Todavía no hay carpeta de iCloud que abrir.\n\n"
+            "Elígela con el botón 1. La ruta habitual es "
+            "Imágenes\\iCloud Photos\\Downloads.")
+
+    open_origen_btn.configure(command=abrir_origen)
 
     def abrir_destino():
         d = destino_var.get().strip()
@@ -728,6 +973,7 @@ def main():
         if aviso:
             messagebox.showwarning("Antes de empezar", aviso)
             return
+        guardar_ultimas_carpetas(origen, destino)
         if paso == 2 and not Path(destino).is_dir():
             messagebox.showwarning(
                 "Primero el Paso 1",
@@ -790,7 +1036,63 @@ def main():
             status.configure(text="")
             messagebox.showwarning(titulo, txt)
 
+        def preguntar_sin_descargar(aviso):
+            """Diálogo con salida en un clic. Devuelve 'abrir',
+            'seguir' o 'cancelar'. Cancelar no toca nada."""
+            resultado = {"opcion": "cancelar"}
+            dlg = tk.Toplevel(root)
+            dlg.title("Fotos o vídeos sin descargar")
+            dlg.transient(root)
+            dlg.grab_set()
+            ttk.Label(dlg, text=aviso, wraplength=560,
+                      justify="left").pack(padx=16, pady=14, anchor="w")
+            fila_btns = ttk.Frame(dlg)
+            fila_btns.pack(padx=16, pady=(0, 14), anchor="w")
+
+            def elegir(opcion):
+                resultado["opcion"] = opcion
+                dlg.destroy()
+
+            ttk.Button(
+                fila_btns, text="Abrir carpeta de iCloud",
+                command=lambda: elegir("abrir")).pack(
+                    side="left", ipadx=8, ipady=6)
+            ttk.Button(
+                fila_btns, text="Seguir igualmente",
+                command=lambda: elegir("seguir")).pack(
+                    side="left", padx=8, ipadx=8, ipady=6)
+            ttk.Button(
+                fila_btns, text="Cancelar",
+                command=lambda: elegir("cancelar")).pack(
+                    side="left", ipadx=8, ipady=6)
+            dlg.protocol("WM_DELETE_WINDOW", lambda: elegir("cancelar"))
+            dlg.wait_window()
+            return resultado["opcion"]
+
         def confirmar(paso, items, excluded, dest_root, txt):
+            if paso == 1:
+                aviso = aviso_sin_descargar(items)
+                if aviso:
+                    opcion = preguntar_sin_descargar(aviso)
+                    if opcion == "abrir":
+                        set_running(False)
+                        abrir_origen()
+                        status.configure(text=(
+                            "Marca «Mantener siempre en este "
+                            "dispositivo», espera a que descargue y "
+                            "vuelve a pulsar el Paso 1."))
+                        say("No se ha copiado nada todavía. En la "
+                            "carpeta de iCloud, selecciona las fotos "
+                            "y vídeos, clic derecho y «Mantener "
+                            "siempre en este dispositivo» o "
+                            "«Descargar ahora». Cuando termine, "
+                            "vuelve a pulsar el Paso 1.")
+                        return
+                    if opcion != "seguir":
+                        set_running(False)
+                        status.configure(
+                            text="Cancelado. No se ha tocado nada.")
+                        return
             if not messagebox.askokcancel("Esto es lo que va a pasar", txt):
                 set_running(False)
                 status.configure(text="Cancelado. No se ha tocado nada.")
