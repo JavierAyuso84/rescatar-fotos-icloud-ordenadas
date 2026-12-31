@@ -233,6 +233,9 @@ def main():
           and "Mantener siempre" in texto
           and "disco externo" in texto
           and "Solo pulsa" in texto
+          and "Entrar igualmente" in texto
+          and "elígela a mano" in texto
+          and "nunca te bloquea" in texto
           and "contraseña" in texto)
     check("texto preparación buena señal con carpeta",
           "Buena señal" in texto and str(habitual) in texto)
