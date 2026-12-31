@@ -1,4 +1,4 @@
-SACAR FOTOS DE iCLOUD 1.0
+SACAR FOTOS DE iCLOUD 1.1
 =========================
 
 Para qué sirve
@@ -91,6 +91,21 @@ No te quedes bloqueado, revisa esto en orden:
 7. Comprueba que hay espacio libre en el disco del ordenador: si
    está lleno, iCloud no puede descargar.
 
+El programa te ayuda con esto: antes del Paso 1 comprueba, sin
+abrir las fotos, si alguna parece estar solo en iCloud sin descargar
+en este ordenador. Si es así, te avisa de cuántas son, te pone
+ejemplos y te deja elegir en un clic: abrir la carpeta de iCloud
+para marcar «Mantener siempre en este dispositivo» o «Descargar
+ahora», seguir igualmente, o cancelar sin tocar nada. Si sigues
+igualmente, Windows/iCloud intentará descargarlas al copiar: puede
+tardar mucho y alguna puede fallar; las que fallen se saltan y
+quedan en la lista final, y el resto sigue.
+
+Lo que el programa no puede hacer por ti: instalar iCloud, iniciar
+sesión con tu cuenta de Apple o activar «Fotos de iCloud». Eso se
+hace en la aplicación iCloud de Windows. Nunca te pedirá tu
+contraseña.
+
 Mientras este programa copia, no cierres iCloud, no cierres sesión y
 no desconectes el disco externo. Y tranquilo: este programa no borra
 nada de iCloud. Solo lee la carpeta y copia a tu destino. Ojo con
@@ -101,7 +116,11 @@ sincroniza.
 Cómo se usa
 -----------
 1. Pulsa «1. Elegir carpeta de iCloud (origen)» y elige la carpeta
-   donde están las fotos.
+   donde están las fotos. Si el programa encuentra tu carpeta
+   habitual de iCloud, ya vendrá puesta, y recuerda las últimas
+   carpetas que elegiste para la próxima vez. Solo guarda esas dos
+   rutas, nunca tu contraseña. Con el botón «Abrir carpeta de
+   iCloud» la abres en el Explorador cuando quieras.
 2. Pulsa «2. Elegir carpeta de destino» y elige la carpeta del disco
    externo donde quieres guardarlas.
 3. Pulsa «Paso 1: Guardar ordenadas». Te dice cuántas fotos y vídeos
@@ -109,7 +128,10 @@ Cómo se usa
    espera a que termine. Las fotos y los vídeos quedan copiados tal
    cual, ordenados por año y mes junto a las fotos: 2024/2024-05,
    etc. Los vídeos no se convierten en este paso. Lo que no tenga
-   fecha va a la carpeta «Sin fecha».
+   fecha va a la carpeta «Sin fecha». Si antes te avisa de fotos
+   sin descargar, lo fácil es abrir la carpeta desde el aviso,
+   marcar «Mantener siempre en este dispositivo», esperar a que
+   termine de descargar y volver a pulsar el Paso 1.
 4. Pulsa «Paso 2: Convertir a JPG». Crea dentro del destino la
    carpeta «Convertidas JPG» con todo ordenado igual, pero solo las
    HEIC convertidas a JPG. Las demás fotos se copian tal cual y los
