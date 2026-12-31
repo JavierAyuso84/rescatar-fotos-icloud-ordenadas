@@ -207,6 +207,42 @@ def main():
     check("sin carpeta habitual propone nada",
           sf.proponer_carpeta_icloud(base / "CasaVacia") == "")
 
+    # --- v1.2: primera pantalla de preparación ---
+    cfg2 = base / "config-preparacion.json"
+    os.environ["SACAR_FOTOS_CONFIG"] = str(cfg2)
+    try:
+        check("preparación se muestra por defecto",
+              sf.mostrar_preparacion_al_abrir())
+        check("guardar no volver a mostrar preparación",
+              sf.guardar_no_mostrar_preparacion(True)
+              and not sf.mostrar_preparacion_al_abrir())
+        check("guardar carpetas no borra la preferencia",
+              sf.guardar_ultimas_carpetas(str(origen), str(destino))
+              and not sf.mostrar_preparacion_al_abrir()
+              and sf.cargar_ultimas_carpetas()
+              == (str(origen), str(destino)))
+        check("volver a mostrar preparación",
+              sf.guardar_no_mostrar_preparacion(False)
+              and sf.mostrar_preparacion_al_abrir())
+    finally:
+        os.environ.pop("SACAR_FOTOS_CONFIG", None)
+    texto = sf.texto_preparacion(str(habitual))
+    check("texto preparación pasos y aceptar",
+          "Microsoft Store" in texto and "inicia sesión" in texto
+          and "Fotos de iCloud" in texto
+          and "Mantener siempre" in texto
+          and "disco externo" in texto
+          and "Solo pulsa" in texto
+          and "contraseña" in texto)
+    check("texto preparación buena señal con carpeta",
+          "Buena señal" in texto and str(habitual) in texto)
+    check("texto preparación sin carpeta avisa sin bloquear",
+          "Todavía no he encontrado" in sf.texto_preparacion(""))
+    check("enlaces oficiales de preparación",
+          sf.URL_ICLOUD_MICROSOFT_STORE.startswith("ms-windows-store://")
+          and sf.URL_ICLOUD_WINDOWS.startswith(
+              "https://support.apple.com/"))
+
     print(f"\nCarpeta de prueba: {base}")
     if fallos:
         print(f"FALLOS ({len(fallos)}): {fallos}")
