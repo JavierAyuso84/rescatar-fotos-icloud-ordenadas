@@ -1,4 +1,4 @@
-"""Sacar fotos de iCloud 1.1
+"""Sacar fotos de iCloud 1.2
 
 Programa sencillo en dos pasos, pensado para quien no controla mucho
 de informática:
@@ -20,8 +20,13 @@ están en la nube sin descargar en Windows, sin abrirlos para no
 forzar una descarga masiva, y deja abrir la carpeta para marcar
 «Mantener siempre en este dispositivo» o seguir igualmente.
 
-No puede instalar iCloud, iniciar sesión con la cuenta de Apple ni
-activar «Fotos de iCloud» por ti, y nunca pide tu contraseña.
+Al abrir muestra una primera pantalla de preparación para descargar
+iCloud para Windows, iniciar sesión y activar «Fotos de iCloud», y
+solo entra cuando el usuario acepta que ya lo ha hecho. Se puede
+marcar «no volver a mostrar» y volver a verla desde la ventana
+principal. No puede instalar iCloud, iniciar sesión con la cuenta
+de Apple ni activar «Fotos de iCloud» por ti, y nunca pide tu
+contraseña.
 
 La lógica de fechas (EXIF, JSON de Google Takeout, fecha de vídeo y
 fecha en el nombre), de formatos de foto/vídeo y de conversión HEIC
@@ -41,12 +46,32 @@ import shutil
 import struct
 import sys
 import threading
+import webbrowser
 import time
 from datetime import datetime, timedelta
 from pathlib import Path
 
-VERSION = "1.1"
+VERSION = "1.2"
 CARPETA_CONVERTIDAS = "Convertidas JPG"
+# Enlaces oficiales para preparar iCloud en Windows. El programa solo
+# los abre; nunca pide la contraseña de Apple ni inicia sesión.
+URL_ICLOUD_MICROSOFT_STORE = "ms-windows-store://pdp/?ProductId=9PKTQ5699M62"
+URL_ICLOUD_WINDOWS = "https://support.apple.com/es-es/103232"
+TEXTO_PREPARACION_ICLOUD = (
+    "Antes de empezar, prepara iCloud en este ordenador:\n\n"
+    "1. Descarga e instala «iCloud» desde Microsoft Store, "
+    "si no lo tienes.\n"
+    "2. Abre iCloud e inicia sesión con la misma cuenta de "
+    "Apple del iPhone.\n"
+    "3. Activa «Fotos de iCloud».\n"
+    "4. Espera a que descargue las fotos y vídeos. Si hace "
+    "falta, en el Explorador selecciónalos, clic derecho y "
+    "«Mantener siempre en este dispositivo».\n"
+    "5. Conecta el disco externo donde guardarás la copia.\n\n"
+    "Solo pulsa «Ya lo he hecho, aceptar y entrar» cuando "
+    "lo hayas hecho. Este programa nunca te pedirá tu "
+    "contraseña de Apple."
+)
 CONVERT = {"heic", "heif"}
 # Cualquier foto habitual entra. En el paso 1 todo se copia tal cual;
 # en el paso 2 solo HEIC/HEIF se convierten a JPG y el resto se copia.
@@ -140,28 +165,70 @@ def config_path():
     return Path.home() / ".sacar-fotos-icloud.json"
 
 
-def cargar_ultimas_carpetas():
-    """(origen, destino) recordados si siguen existiendo, o ('', '')."""
+def cargar_config():
+    """Preferencias locales: carpetas y si ocultar la preparación.
+
+    Solo rutas y una casilla, nunca contraseñas ni datos de la
+    cuenta de Apple. Si el archivo no existe o está mal, devuelve
+    un diccionario vacío y el programa sigue igual.
+    """
     try:
         data = json.loads(config_path().read_text(encoding="utf-8"))
-        origen = str(data.get("origen", "") or "")
-        destino = str(data.get("destino", "") or "")
-        return (origen if origen and Path(origen).is_dir() else "",
-                destino if destino and Path(destino).is_dir() else "")
+        return data if isinstance(data, dict) else {}
     except Exception:
-        return "", ""
+        return {}
 
 
-def guardar_ultimas_carpetas(origen, destino):
+def guardar_config(cambios):
+    """Guarda preferencias mezclándolas con las que ya hubiera."""
     try:
+        data = cargar_config()
+        data.update(cambios)
         ruta = config_path()
         ruta.parent.mkdir(parents=True, exist_ok=True)
-        ruta.write_text(json.dumps(
-            {"origen": origen or "", "destino": destino or ""},
-            ensure_ascii=False, indent=2), encoding="utf-8")
+        ruta.write_text(json.dumps(data, ensure_ascii=False, indent=2),
+                        encoding="utf-8")
         return True
     except Exception:
         return False
+
+
+def cargar_ultimas_carpetas():
+    """(origen, destino) recordados si siguen existiendo, o ('', '')."""
+    data = cargar_config()
+    origen = str(data.get("origen", "") or "")
+    destino = str(data.get("destino", "") or "")
+    return (origen if origen and Path(origen).is_dir() else "",
+            destino if destino and Path(destino).is_dir() else "")
+
+
+def guardar_ultimas_carpetas(origen, destino):
+    return guardar_config(
+        {"origen": origen or "", "destino": destino or ""})
+
+
+def mostrar_preparacion_al_abrir():
+    """True si toca enseñar la primera pantalla de preparación."""
+    return not bool(cargar_config().get("no_mostrar_preparacion"))
+
+
+def guardar_no_mostrar_preparacion(no_mostrar):
+    return guardar_config(
+        {"no_mostrar_preparacion": bool(no_mostrar)})
+
+
+def texto_preparacion(carpeta_icloud=""):
+    """Texto de la primera pantalla, con buena señal si ya hay carpeta."""
+    if carpeta_icloud:
+        return (TEXTO_PREPARACION_ICLOUD + "\n\n"
+                "Buena señal: ya he encontrado tu carpeta de iCloud:\n"
+                f"{carpeta_icloud}\n"
+                "Aun así, confirma que has iniciado sesión y que "
+                "«Fotos de iCloud» está activado antes de aceptar.")
+    return (TEXTO_PREPARACION_ICLOUD + "\n\n"
+            "Todavía no he encontrado la carpeta habitual de iCloud. "
+            "Puede ser normal si aún no lo has instalado o no ha "
+            "terminado de descargar.")
 
 
 def carpetas_icloud_habituales(home=None):
@@ -786,6 +853,8 @@ def main():
     root = tk.Tk()
     root.title(f"Sacar fotos de iCloud {VERSION}")
     root.minsize(700, 680)
+    if mostrar_preparacion_al_abrir():
+        root.withdraw()
     origen_var, destino_var = tk.StringVar(), tk.StringVar()
     state = {"errors": [], "running": False}
     # Facilidades seguras: recordar las últimas carpetas y proponer
@@ -810,21 +879,6 @@ def main():
               font=("Segoe UI", 15, "bold")).grid(
         row=0, column=0, sticky="w", pady=(0, 6))
     ttk.Label(frm, wraplength=660, text=(
-        "ANTES DE EMPEZAR, EN WINDOWS:\n"
-        "• Instala «iCloud» desde Microsoft Store, ábrelo e inicia "
-        "sesión con la misma cuenta de Apple del iPhone. Activa "
-        "«Fotos de iCloud» y elige la carpeta donde guardará las fotos.\n"
-        "• Espera a que descargue todo. En el Explorador, abre la "
-        "carpeta de iCloud Photos, selecciona las fotos y vídeos, clic "
-        "derecho y «Mantener siempre en este dispositivo» o «Descargar "
-        "ahora» (el texto puede variar). Si solo están en la nube como "
-        "marcadores, la copia puede tardar mucho o fallar.\n"
-        "• Conecta el disco externo antes de empezar y no cierres "
-        "iCloud ni desconectes el disco mientras copia.\n"
-        "• ¿No ves la carpeta iCloud? Revisa que iCloud esté abierto y "
-        "con sesión iniciada, que «Fotos de iCloud» esté activado, "
-        "espera unos minutos con internet y busca «iCloud Photos» en "
-        "Imágenes. Ruta habitual: Imágenes\\iCloud Photos\\Downloads.\n\n"
         "1. Elige la carpeta de iCloud donde están las fotos y vídeos.\n"
         "2. Elige la carpeta de destino, por ejemplo en un disco externo.\n"
         "3. Pulsa «Paso 1» y espera a que termine: copia las fotos y "
@@ -835,10 +889,8 @@ def main():
         "copian tal cual, sin convertir.\n"
         "Este programa nunca borra fotos ni vídeos de iCloud ni de la "
         "carpeta de origen. Antes del Paso 1 te avisará si detecta "
-        "fotos o vídeos sin descargar y te dejará abrir la carpeta "
-        "para marcar «Mantener siempre en este dispositivo». No "
-        "puede iniciar sesión en iCloud por ti ni te pedirá tu "
-        "contraseña."
+        "fotos o vídeos sin descargar. Si necesitas repasar la "
+        "preparación de iCloud, pulsa «Preparación iCloud» abajo."
     )).grid(row=1, column=0, sticky="w", pady=(0, 10))
 
     def fila(r, texto_boton, var):
@@ -880,6 +932,8 @@ def main():
     copy_btn = ttk.Button(btns, text="Copiar lista de errores",
                           state="disabled")
     copy_btn.pack(side="left")
+    prep_btn = ttk.Button(btns, text="Preparación iCloud")
+    prep_btn.pack(side="left", padx=6)
 
     def say(txt):
         log.insert("end", txt + "\n")
@@ -932,6 +986,80 @@ def main():
             "Imágenes\\iCloud Photos\\Downloads.")
 
     open_origen_btn.configure(command=abrir_origen)
+
+    def abrir_microsoft_store():
+        """Abre la ficha oficial de iCloud; si falla, la ayuda de Apple."""
+        for url in (URL_ICLOUD_MICROSOFT_STORE, URL_ICLOUD_WINDOWS):
+            try:
+                if webbrowser.open(url):
+                    status.configure(text=(
+                        "Microsoft Store abierto. Instala «iCloud», "
+                        "inicia sesión y vuelve aquí."))
+                    return
+            except Exception:
+                continue
+        messagebox.showinfo(
+            "Descargar iCloud",
+            "No se pudo abrir solo. Abre Microsoft Store, busca "
+            "«iCloud» e instálalo. Después vuelve aquí.")
+
+    def mostrar_preparacion(inicial=False):
+        """Primera pantalla de preparación. True si acepta entrar.
+
+        No pide contraseña ni comprueba credenciales: solo recuerda
+        los pasos y espera a que la persona confirme que ya están.
+        Salir/Ahora no no toca nada.
+        """
+        resultado = {"entrar": False}
+        dlg = tk.Toplevel(root)
+        dlg.title("Preparación de iCloud")
+        dlg.transient(root)
+        dlg.grab_set()
+        carpeta = origen_var.get().strip()
+        if not carpeta or not Path(carpeta).is_dir():
+            carpeta = proponer_carpeta_icloud()
+        ttk.Label(dlg, text="Primero, prepara iCloud",
+                  font=("Segoe UI", 15, "bold")).pack(
+                      padx=16, pady=(14, 6), anchor="w")
+        ttk.Label(dlg, text=texto_preparacion(carpeta),
+                  wraplength=600, justify="left").pack(
+                      padx=16, pady=(0, 10), anchor="w")
+        no_mostrar_var = tk.BooleanVar(
+            value=not mostrar_preparacion_al_abrir())
+        ttk.Checkbutton(
+            dlg, variable=no_mostrar_var,
+            text="Ya lo tengo hecho, no volver a mostrar esta pantalla"
+        ).pack(padx=16, pady=(0, 10), anchor="w")
+        fila1 = ttk.Frame(dlg)
+        fila1.pack(padx=16, pady=(0, 8), anchor="w")
+        ttk.Button(fila1, text="Abrir Microsoft Store",
+                   command=abrir_microsoft_store).pack(
+                       side="left", ipadx=8, ipady=6)
+        ttk.Button(fila1, text="Abrir carpeta de iCloud",
+                   command=abrir_origen).pack(
+                       side="left", padx=8, ipadx=8, ipady=6)
+        fila2 = ttk.Frame(dlg)
+        fila2.pack(padx=16, pady=(0, 14), anchor="w")
+
+        def aceptar():
+            guardar_no_mostrar_preparacion(no_mostrar_var.get())
+            resultado["entrar"] = True
+            dlg.destroy()
+
+        def salir():
+            resultado["entrar"] = False
+            dlg.destroy()
+
+        ttk.Button(fila2, text="Ya lo he hecho, aceptar y entrar",
+                   command=aceptar).pack(side="left", ipadx=10, ipady=8)
+        ttk.Button(fila2, text="Salir" if inicial else "Ahora no",
+                   command=salir).pack(
+                       side="left", padx=8, ipadx=8, ipady=6)
+        dlg.protocol("WM_DELETE_WINDOW", salir)
+        dlg.wait_window()
+        return resultado["entrar"]
+
+    prep_btn.configure(command=lambda: mostrar_preparacion(False))
 
     def abrir_destino():
         d = destino_var.get().strip()
@@ -1139,6 +1267,12 @@ def main():
 
     paso1_btn.configure(command=lambda: ejecutar(1))
     paso2_btn.configure(command=lambda: ejecutar(2))
+    if mostrar_preparacion_al_abrir():
+        if mostrar_preparacion(inicial=True):
+            root.deiconify()
+        else:
+            root.destroy()
+            return
     root.mainloop()
 
 
