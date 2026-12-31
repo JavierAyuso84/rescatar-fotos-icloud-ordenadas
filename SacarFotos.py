@@ -69,8 +69,10 @@ TEXTO_PREPARACION_ICLOUD = (
     "«Mantener siempre en este dispositivo».\n"
     "5. Conecta el disco externo donde guardarás la copia.\n\n"
     "Solo pulsa «Ya lo he hecho, aceptar y entrar» cuando "
-    "lo hayas hecho. Este programa nunca te pedirá tu "
-    "contraseña de Apple."
+    "lo hayas hecho. Si ya tienes tus fotos en una carpeta, "
+    "pulsa «Entrar igualmente» y elígela a mano como origen. "
+    "Esta pantalla solo guía: nunca te bloquea. Este programa "
+    "nunca te pedirá tu contraseña de Apple."
 )
 CONVERT = {"heic", "heif"}
 # Cualquier foto habitual entra. En el paso 1 todo se copia tal cual;
@@ -1052,7 +1054,10 @@ def main():
 
         ttk.Button(fila2, text="Ya lo he hecho, aceptar y entrar",
                    command=aceptar).pack(side="left", ipadx=10, ipady=8)
-        ttk.Button(fila2, text="Salir" if inicial else "Ahora no",
+        ttk.Button(fila2, text="Entrar igualmente",
+                   command=aceptar).pack(
+                       side="left", padx=8, ipadx=8, ipady=6)
+        ttk.Button(fila2, text="Salir ahora" if inicial else "Ahora no",
                    command=salir).pack(
                        side="left", padx=8, ipadx=8, ipady=6)
         dlg.protocol("WM_DELETE_WINDOW", salir)
