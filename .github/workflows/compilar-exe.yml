@@ -7,7 +7,7 @@ on:
     tags: ["v*"]
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   compilar:
@@ -47,12 +47,13 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
-      # Publicar en Releases al crear una etiqueta tipo v1.0 necesita
-      # permiso contents: write. Está comentado a propósito: para
-      # activarlo, cambia permissions a contents: write y descomenta
-      # este paso. Sin eso, el .exe se descarga desde Actions.
-      # - name: Publicar en Releases
-      #   if: startsWith(github.ref, 'refs/tags/v')
-      #   uses: softprops/action-gh-release@v2
-      #   with:
-      #     files: dist/SacarFotosICloud.exe
+      - name: Publicar en Releases
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          name: Sacar fotos de iCloud ${{ github.ref_name }}
+          body: |
+            Descarga SacarFotosICloud.exe y ábrelo en Windows.
+            Programa en dos pasos para copiar fotos y vídeos de iCloud ordenados por fecha y convertir HEIC a JPG, sin borrar nada de iCloud.
+            Lee el README o el LEEME antes de empezar, sobre todo la parte de Mantener siempre en este dispositivo.
+          files: dist/SacarFotosICloud.exe
