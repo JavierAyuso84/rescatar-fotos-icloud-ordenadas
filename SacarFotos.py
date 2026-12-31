@@ -1,0 +1,878 @@
+"""Sacar fotos de iCloud 1.0
+
+Programa sencillo en dos pasos, pensado para quien no controla mucho
+de informática:
+
+  Paso 1 - Guardar ordenadas: copia las fotos y los vídeos de la
+           carpeta de iCloud a la carpeta de destino, tal cual,
+           ordenados por año y mes de captura junto a las fotos. No
+           convierte nada, ni fotos ni vídeos, y no toca los
+           originales.
+  Paso 2 - Convertir a JPG: sobre la carpeta de destino ya ordenada,
+           crea dentro la carpeta «Convertidas JPG» con todo otra vez
+           ordenado igual, pero solo las HEIC/HEIF convertidas a JPG.
+           Los vídeos no se convierten: se copian tal cual. No borra
+           nada del paso 1.
+
+El programa nunca borra fotos ni vídeos de iCloud ni de la carpeta
+de origen.
+
+La lógica de fechas (EXIF, JSON de Google Takeout, fecha de vídeo y
+fecha en el nombre), de formatos de foto/vídeo y de conversión HEIC
+a JPG viene copiada y adaptada del Conversor y organizador de fotos
+v1.1, ya probado. Este programa es autónomo: no necesita los otros
+programas para funcionar.
+
+Regla de la casa: nada de callejones sin salida. Lo que no se puede
+hacer se salta, el resto sigue, y al final se dice qué pasó y
+cuántos archivos se procesaron.
+"""
+import hashlib
+import json
+import os
+import re
+import shutil
+import struct
+import sys
+import threading
+import time
+from datetime import datetime, timedelta
+from pathlib import Path
+
+VERSION = "1.0"
+CARPETA_CONVERTIDAS = "Convertidas JPG"
+CONVERT = {"heic", "heif"}
+# Cualquier foto habitual entra. En el paso 1 todo se copia tal cual;
+# en el paso 2 solo HEIC/HEIF se convierten a JPG y el resto se copia.
+# HEICS/HEIFS (secuencias) se copian tal cual para no perder fotogramas.
+# La extensión se compara en minúsculas: da igual .JPG, .PNG, .MOV...
+COPY_PHOTO = {
+    "jpg", "jpeg", "jpe", "jfif", "jfi", "pjpeg", "pjp", "png", "apng",
+    "gif", "bmp", "dib", "webp", "tif", "tiff", "avif", "jxl", "heic",
+    "heics", "heifs", "jp2", "j2k", "jpf", "jpx", "jpm", "tga", "icb",
+    "vda", "vst", "pcx", "ppm", "pgm", "pbm", "pnm", "pam", "pfm", "hdr",
+    "exr", "qoi", "svg", "svgz", "ico", "cur", "insp", "360",
+    "dng", "raw", "cr2", "cr3", "crw", "nef", "nrw", "arw", "srf", "sr2",
+    "orf", "rw2", "raf", "pef", "srw", "x3f", "erf", "kdc", "dcr", "mrw",
+    "iiq", "3fr", "fff", "gpr", "bay", "rwl", "k25", "mef", "mos", "obm",
+    "pxn", "rdc",
+}
+VIDEO = {
+    "mov", "qt", "mp4", "m4v", "avi", "divx", "mpg", "mpeg", "mpe", "mpv",
+    "m2v", "3gp", "3gpp", "3g2", "3gp2", "mkv", "mts", "m2ts", "ts", "webm",
+    "wmv", "asf", "flv", "f4v", "vob", "ogv", "ogx", "rm", "rmvb", "wtv",
+    "dvr-ms", "tod", "mod", "vro", "mxf", "gxf", "dv", "mjpg", "mjpeg",
+    "mj2", "insv", "lrv",
+}
+IGNORE_NAMES = {"desktop.ini", "thumbs.db", ".ds_store"}
+
+# Pillow y pillow-heif hacen falta para leer fechas EXIF y convertir.
+# Si faltan, el programa lo dice claro y no se queda pillado: el
+# Iniciar.bat los instala solo la primera vez.
+try:
+    from PIL import Image, ImageOps
+    from pillow_heif import register_heif_opener
+    register_heif_opener()
+    PIL_OK = True
+    PIL_ERROR = ""
+except Exception as e:  # pragma: no cover - depende del equipo
+    Image = ImageOps = None
+    PIL_OK = False
+    PIL_ERROR = f"{type(e).__name__}: {e}"
+
+
+def ext(p):
+    if p.name.lower().endswith(".dvr-ms"):
+        return "dvr-ms"
+    return p.suffix.lower()[1:]
+
+
+def parse_exif_date(val):
+    if not val:
+        return None
+    try:
+        d = datetime.strptime(str(val)[:19], "%Y:%m:%d %H:%M:%S")
+    except (ValueError, TypeError):
+        return None
+    return d if 1990 <= d.year <= 2100 else None
+
+
+def movie_date(p):
+    """Fecha de creación (mvhd) de un MOV/MP4, como en Fototeca Familiar."""
+    try:
+        with p.open("rb") as f:
+            def atoms(end, level):
+                while f.tell() + 8 <= end:
+                    pos = f.tell()
+                    head = f.read(8)
+                    if len(head) < 8:
+                        return None
+                    size, name = struct.unpack(">I4s", head)
+                    if size == 1:
+                        size = struct.unpack(">Q", f.read(8))[0]
+                    stop = pos + size if size else end
+                    if stop < f.tell() or stop > end:
+                        return None
+                    if name == b"moov" and level == 0:
+                        return atoms(stop, 1)
+                    if name == b"mvhd" and level == 1:
+                        n = 8 if f.read(4)[0] == 1 else 4
+                        sec = int.from_bytes(f.read(n), "big")
+                        if sec:
+                            return datetime(1904, 1, 1) + timedelta(seconds=sec)
+                        return None
+                    f.seek(stop)
+                return None
+            return atoms(p.stat().st_size, 0)
+    except Exception:
+        return None
+
+
+def filename_date(name):
+    m = re.search(r"(?<!\d)((?:19|20)\d\d)[._-]?(\d\d)[._-]?(\d\d)(?!\d)", name)
+    if not m:
+        return None
+    try:
+        d = datetime(*map(int, m.groups()))
+    except ValueError:
+        return None
+    return d if 1990 <= d.year <= 2100 else None
+
+
+def json_date(data):
+    for key in ("photoTakenTime", "creationTime"):
+        node = data.get(key)
+        if isinstance(node, dict) and node.get("timestamp"):
+            try:
+                return datetime.fromtimestamp(int(node["timestamp"]))
+            except (ValueError, OverflowError, OSError):
+                pass
+    return None
+
+
+def load_sidecars(folder):
+    """Mapa nombre de foto -> fecha, desde los JSON de Google Takeout."""
+    by_title = {}
+    by_file = {}
+    try:
+        names = os.listdir(folder)
+    except OSError:
+        return by_title, by_file
+    for name in names:
+        if not name.lower().endswith(".json"):
+            continue
+        try:
+            data = json.loads((folder / name).read_text(
+                encoding="utf-8", errors="replace"))
+        except Exception:
+            continue
+        if not isinstance(data, dict):
+            continue
+        d = json_date(data)
+        if not d:
+            continue
+        by_file[name.lower()] = d
+        title = data.get("title")
+        if title:
+            by_title[str(title).lower()] = d
+    return by_title, by_file
+
+
+def sidecar_date(p, cache):
+    folder = p.parent
+    if folder not in cache:
+        cache[folder] = load_sidecars(folder)
+    by_title, by_file = cache[folder]
+    if p.name.lower() in by_title:
+        return by_title[p.name.lower()]
+    for cand in (p.name + ".json", p.name + ".supplemental-metadata.json",
+                 p.stem + ".json", p.stem + ".supplemental-metadata.json"):
+        if cand.lower() in by_file:
+            return by_file[cand.lower()]
+    return None
+
+
+def photo_date(p, cache):
+    """(fecha, fuente). Orden: EXIF captura, EXIF digitalización,
+    JSON de Takeout, EXIF fecha general, fecha de vídeo, nombre de
+    archivo, sin fecha. Nunca la fecha de descarga del archivo."""
+    exif_general = None
+    if PIL_OK and ext(p) in CONVERT | COPY_PHOTO:
+        try:
+            with Image.open(p) as im:
+                e = im.getexif()
+                try:
+                    sub = e.get_ifd(34665)
+                except Exception:
+                    sub = {}
+                for val in (sub.get(36867), e.get(36867),
+                            sub.get(36868), e.get(36868)):
+                    d = parse_exif_date(val)
+                    if d:
+                        return d, "EXIF"
+                exif_general = parse_exif_date(e.get(306))
+        except Exception:
+            pass
+    d = sidecar_date(p, cache)
+    if d:
+        return d, "JSON Takeout"
+    if exif_general:
+        return exif_general, "EXIF"
+    if ext(p) in VIDEO:
+        d = movie_date(p)
+        if d and 1990 <= d.year <= 2100:
+            return d, "Vídeo"
+    d = filename_date(p.name)
+    if d:
+        return d, "Nombre"
+    return None, "Sin fecha"
+
+
+class Item:
+    def __init__(self, path):
+        self.path = path
+        self.kind = ("convertir" if ext(path) in CONVERT else
+                     "vídeo" if ext(path) in VIDEO else "copiar")
+        self.date = None
+        self.source = "Sin fecha"
+
+    @property
+    def folder(self):
+        if self.date:
+            return Path(str(self.date.year),
+                        f"{self.date.year}-{self.date.month:02}")
+        return Path("Sin fecha")
+
+    def out_name(self, convertir):
+        if convertir and self.kind == "convertir":
+            return self.path.stem + ".jpg"
+        return self.path.name
+
+
+def scan(origin, exclude=()):
+    """Lista de fotos/vídeos del origen, con sus subcarpetas.
+
+    No entra en las carpetas de `exclude` (el destino si está dentro
+    del origen, y la carpeta «Convertidas JPG» en el paso 2), para no
+    reprocesar lo ya organizado. Los enlaces no se siguen: se listan
+    como excluidos. Devuelve (items, excluidos, ignorados).
+    """
+    origin = Path(origin)
+    excluded_paths = set()
+    for e in exclude:
+        try:
+            excluded_paths.add(Path(e).resolve())
+        except Exception:
+            pass
+    items, excluded, ignored = [], [], 0
+    for root, dirs, files in os.walk(origin):
+        root = Path(root)
+        keep = []
+        for d in dirs:
+            p = root / d
+            if p.is_symlink():
+                excluded.append((p, "enlace, no se sigue"))
+            elif p.resolve() in excluded_paths:
+                excluded.append((p, "carpeta excluida para no reprocesarla"))
+            else:
+                keep.append(d)
+        dirs[:] = keep
+        for name in files:
+            if name.lower() in IGNORE_NAMES or name.lower().endswith(".json"):
+                ignored += 1
+                continue
+            p = root / name
+            if p.is_symlink():
+                excluded.append((p, "enlace, no se sigue"))
+            elif ext(p) in CONVERT | COPY_PHOTO | VIDEO:
+                items.append(Item(p))
+            else:
+                ignored += 1
+    cache = {}
+    for it in items:
+        it.date, it.source = photo_date(it.path, cache)
+    # Vídeo de Live Photo sin fecha propia: hereda la de su foto pareja.
+    photos = {(it.path.parent, it.path.stem.lower()): it
+              for it in items if it.kind != "vídeo" and it.date}
+    for it in items:
+        if it.kind == "vídeo" and it.source in ("Sin fecha", "Nombre"):
+            pair = photos.get((it.path.parent, it.path.stem.lower()))
+            if pair:
+                it.date, it.source = pair.date, "Foto pareja"
+    items.sort(key=lambda it: (it.date or datetime.max, str(it.path).lower()))
+    return items, excluded, ignored
+
+
+def total_size(items):
+    size = 0
+    for i in items:
+        try:
+            size += i.path.stat().st_size
+        except OSError:
+            pass
+    return size
+
+
+def size_text(size):
+    gb = size / 1024 ** 3
+    return f"{gb:.2f} GB" if gb >= 0.1 else f"{size / 1024 ** 2:.0f} MB"
+
+
+def free_space(dest):
+    """Espacio libre en el disco del destino, o None si no se sabe."""
+    p = Path(dest)
+    while not p.exists() and p.parent != p:
+        p = p.parent
+    try:
+        return shutil.disk_usage(p).free
+    except Exception:
+        return None
+
+
+def same_content(a, b):
+    """True si dos archivos son idénticos byte a byte."""
+    try:
+        if a.stat().st_size != b.stat().st_size:
+            return False
+        def digest(p):
+            h = hashlib.sha256()
+            with p.open("rb") as f:
+                for chunk in iter(lambda: f.read(1024 * 256), b""):
+                    h.update(chunk)
+            return h.hexdigest()
+        return digest(a) == digest(b)
+    except Exception:
+        return False
+
+
+def unique_path(folder, name, used):
+    folder.mkdir(parents=True, exist_ok=True)
+    stem, suffix = Path(name).stem, Path(name).suffix
+    cand, n = name, 2
+    while (folder / cand).exists() or (str(folder).lower(), cand.lower()) in used:
+        cand = f"{stem} ({n}){suffix}"
+        n += 1
+    used.add((str(folder).lower(), cand.lower()))
+    return folder / cand
+
+
+def convert_heic(src, out, date):
+    """Convierte HEIC/HEIF a JPG conservando EXIF y perfil de color,
+    como en el Conversor v1.1 probado."""
+    if not PIL_OK:
+        raise RuntimeError(
+            "Faltan Pillow/pillow-heif. Cierra el programa y ábrelo con "
+            "Iniciar.bat, que los instala solo la primera vez. "
+            f"Detalle: {PIL_ERROR}")
+    with Image.open(src) as im:
+        exif = im.getexif()
+        icc = im.info.get("icc_profile")
+        im = ImageOps.exif_transpose(im)
+        if im.mode in ("RGBA", "LA", "P"):
+            im = im.convert("RGBA")
+            fondo = Image.new("RGB", im.size, (255, 255, 255))
+            fondo.paste(im, mask=im.split()[-1])
+            im = fondo
+        else:
+            im = im.convert("RGB")
+        try:
+            exif[274] = 1  # orientación ya aplicada, no girar dos veces
+            if date:
+                txt = date.strftime("%Y:%m:%d %H:%M:%S")
+                if not parse_exif_date(exif.get(36867)):
+                    exif[36867] = txt
+                    exif[36868] = txt
+                if not parse_exif_date(exif.get(306)):
+                    exif[306] = txt
+            exif_bytes = exif.tobytes()
+        except Exception:
+            exif_bytes = None
+        kwargs = {"quality": 95, "optimize": True}
+        if exif_bytes:
+            kwargs["exif"] = exif_bytes
+        if icc:
+            kwargs["icc_profile"] = icc
+        im.save(out, "JPEG", **kwargs)
+
+
+def procesar(items, dest_root, convertir, progress=None):
+    """Copia (paso 1) o convierte+copia (paso 2) los items a dest_root
+    ordenados por año/mes. Nunca sobrescribe y nunca borra originales.
+    Si el archivo ya estaba de una vez anterior, lo salta y lo cuenta.
+    Lo que falla se salta y se lista; el resto sigue."""
+    dest_root = Path(dest_root)
+    used = set()
+    done = {"convertidas": 0, "copiadas": 0, "vídeos": 0,
+            "sin fecha": 0, "ya estaban": 0}
+    errors = []
+    for idx, it in enumerate(items, 1):
+        if progress:
+            try:
+                progress(idx, len(items), it.path.name)
+            except Exception:
+                pass
+        tmp = None
+        try:
+            folder = dest_root / it.folder
+            folder.mkdir(parents=True, exist_ok=True)
+            name = it.out_name(convertir)
+            es_conversion = convertir and it.kind == "convertir"
+            # Ya estaba de una ejecución anterior, con su nombre o con
+            # el sufijo « (2)», « (3)»... de un nombre repetido.
+            stem, suffix = Path(name).stem, Path(name).suffix
+            n = 1
+            ya_estaba = False
+            while n < 10000:
+                cand_name = name if n == 1 else f"{stem} ({n}){suffix}"
+                cand = folder / cand_name
+                key = (str(folder).lower(), cand_name.lower())
+                if not cand.exists() and key not in used:
+                    break
+                if cand.exists() and key not in used and (
+                        es_conversion or same_content(it.path, cand)):
+                    used.add(key)
+                    ya_estaba = True
+                    break
+                n += 1
+            if ya_estaba:
+                done["ya estaban"] += 1
+                if not it.date:
+                    done["sin fecha"] += 1
+                continue
+            out = unique_path(folder, name, used)
+            tmp = out.with_name(out.name + ".tmp")
+            if es_conversion:
+                convert_heic(it.path, tmp, it.date)
+            else:
+                shutil.copyfile(it.path, tmp)
+            os.replace(tmp, out)
+            tmp = None
+            if it.date:
+                ts = time.mktime(it.date.timetuple())
+                try:
+                    os.utime(out, (ts, ts))
+                except Exception:
+                    pass
+            if es_conversion:
+                done["convertidas"] += 1
+            elif it.kind == "vídeo":
+                done["vídeos"] += 1
+            else:
+                done["copiadas"] += 1
+            if not it.date:
+                done["sin fecha"] += 1
+        except Exception as e:
+            try:
+                if tmp is not None:
+                    tmp.unlink(missing_ok=True)
+            except Exception:
+                pass
+            errors.append((it.path, f"{type(e).__name__}: {e}"))
+    return done, errors
+
+
+def resumen_previo(paso, items, excluded, dest):
+    heic = sum(1 for i in items if i.kind == "convertir")
+    vid = sum(1 for i in items if i.kind == "vídeo")
+    resto = len(items) - heic - vid
+    sin = sum(1 for i in items if not i.date)
+    size = total_size(items)
+    if paso == 1:
+        lines = [
+            "PASO 1: Guardar ordenadas",
+            "",
+            f"Se van a copiar {len(items)} archivos ({size_text(size)}) a:",
+            str(dest),
+            "",
+            f"• {heic} fotos HEIC/HEIF se copian tal cual, sin convertir",
+            f"• {resto} fotos se copian tal cual",
+            f"• {vid} vídeos también entran: se copian tal cual, "
+            "ordenados por fecha junto a las fotos, sin convertirlos",
+            f"• {sin} sin fecha de captura irán a la carpeta «Sin fecha»",
+            "• El resto, por año y mes: 2024/2024-05, etc.",
+            "• Nunca se borra ninguna foto ni ningún vídeo de iCloud "
+            "ni de la carpeta de origen.",
+            "• Si algo ya estaba copiado de otra vez, se salta.",
+        ]
+    else:
+        lines = [
+            "PASO 2: Convertir a JPG",
+            "",
+            f"Se van a preparar {len(items)} archivos ({size_text(size)}) en:",
+            str(dest),
+            "",
+            f"• {heic} fotos HEIC/HEIF se convierten a JPG",
+            f"• {resto} fotos se copian tal cual",
+            f"• {vid} vídeos también entran: no se convierten ni se "
+            "borran, se copian tal cual a «Convertidas JPG» y se "
+            "quedan también en las ordenadas del Paso 1",
+            f"• {sin} sin fecha irán a «Sin fecha» dentro de "
+            f"«{CARPETA_CONVERTIDAS}»",
+            "• Queda todo ordenado por año y mes, igual que el paso 1.",
+            "• Solo se convierten las HEIC/HEIF a JPG. Nada del paso 1 "
+            "se borra: las HEIC y los vídeos ordenados se quedan, y de "
+            "iCloud no se borra nada nunca.",
+            "• Si una ya estaba convertida de otra vez, se salta.",
+        ]
+    if excluded:
+        lines.append(f"• {len(excluded)} excluidos sin tocar "
+                     "(enlaces o carpetas ya organizadas)")
+    libre = free_space(dest)
+    if libre is not None:
+        lines.append(f"• Espacio libre en ese disco: {size_text(libre)}")
+    return "\n".join(lines)
+
+
+def resumen_final(paso, done, errors, excluded):
+    total = (done["convertidas"] + done["copiadas"] + done["vídeos"]
+             + done["ya estaban"])
+    lines = [
+        f"Paso {paso} terminado. Resumen:",
+        f"• Archivos procesados: {total + len(errors)}",
+    ]
+    if paso == 2:
+        lines.append(f"• Convertidas de HEIC a JPG: {done['convertidas']}")
+    lines += [
+        f"• Copiadas tal cual: {done['copiadas'] + done['vídeos']} "
+        f"({done['copiadas']} fotos y {done['vídeos']} vídeos)",
+        f"• Ya estaban de otra vez y se saltaron: {done['ya estaban']}",
+        f"• En «Sin fecha»: {done['sin fecha']}",
+        f"• No se pudieron y se saltaron: {len(errors)}",
+    ]
+    if excluded:
+        lines.append(f"• Excluidos sin tocar: {len(excluded)}")
+    lines.append("• No se ha borrado ninguna foto ni ningún vídeo de "
+                 "iCloud ni del origen.")
+    if paso == 1:
+        lines.append("")
+        lines.append("Los vídeos han quedado copiados tal cual, sin "
+                     "convertir. Cuando quieras, pulsa el Paso 2 para "
+                     "convertir solo las HEIC a JPG.")
+    else:
+        lines.append("")
+        lines.append(f"Las fotos y vídeos listos están en la carpeta "
+                     f"«{CARPETA_CONVERTIDAS}», dentro del destino. "
+                     "Los vídeos no se han convertido ni borrado.")
+    for p, e in errors:
+        lines.append(f"  No se pudo: {p} — {e}")
+    for p, e in excluded:
+        lines.append(f"  Excluido: {p} — {e}")
+    return "\n".join(lines)
+
+
+def validar(origen, destino):
+    """Devuelve texto de aviso si algo impide empezar, o '' si vale.
+    Siempre con salida: qué corregir."""
+    if not origen:
+        return ("Falta la carpeta de origen.\n\n"
+                "Pulsa «1. Elegir carpeta de iCloud» y elige la carpeta "
+                "donde están las fotos.")
+    if not Path(origen).is_dir():
+        return (f"La carpeta de origen no existe:\n{origen}\n\n"
+                "Elige otra carpeta con el botón 1.")
+    if not destino:
+        return ("Falta la carpeta de destino.\n\n"
+                "Pulsa «2. Elegir carpeta de destino» y elige, por "
+                "ejemplo, una carpeta en un disco externo.")
+    o, d = Path(origen).resolve(), Path(destino).resolve()
+    if o == d:
+        return ("El destino es la misma carpeta que el origen.\n\n"
+                "Elige una carpeta de destino distinta, por ejemplo en "
+                "un disco externo.")
+    if o in d.parents:
+        # Destino dentro del origen: vale, se excluye al revisar.
+        return ""
+    if d in o.parents:
+        return ("La carpeta de iCloud está dentro de la de destino, y "
+                "eso mezclaría las fotos originales con las ordenadas.\n\n"
+                "Elige una carpeta de destino que no contenga a la de "
+                "iCloud.")
+    return ""
+
+
+def aviso_destino_dentro(origen, destino):
+    try:
+        return Path(origen).resolve() in Path(destino).resolve().parents
+    except Exception:
+        return False
+
+
+# ---------------------------------------------------------------- interfaz
+def main():
+    import tkinter as tk
+    from tkinter import filedialog, messagebox, ttk
+
+    root = tk.Tk()
+    root.title(f"Sacar fotos de iCloud {VERSION}")
+    root.minsize(700, 680)
+    origen_var, destino_var = tk.StringVar(), tk.StringVar()
+    state = {"errors": [], "running": False}
+
+    frm = ttk.Frame(root, padding=14)
+    frm.pack(fill="both", expand=True)
+    frm.columnconfigure(0, weight=1)
+
+    ttk.Label(frm, text="Sacar fotos de iCloud, en dos pasos",
+              font=("Segoe UI", 15, "bold")).grid(
+        row=0, column=0, sticky="w", pady=(0, 6))
+    ttk.Label(frm, wraplength=660, text=(
+        "ANTES DE EMPEZAR, EN WINDOWS:\n"
+        "• Instala «iCloud» desde Microsoft Store, ábrelo e inicia "
+        "sesión con la misma cuenta de Apple del iPhone. Activa "
+        "«Fotos de iCloud» y elige la carpeta donde guardará las fotos.\n"
+        "• Espera a que descargue todo. En el Explorador, abre la "
+        "carpeta de iCloud Photos, selecciona las fotos y vídeos, clic "
+        "derecho y «Mantener siempre en este dispositivo» o «Descargar "
+        "ahora» (el texto puede variar). Si solo están en la nube como "
+        "marcadores, la copia puede tardar mucho o fallar.\n"
+        "• Conecta el disco externo antes de empezar y no cierres "
+        "iCloud ni desconectes el disco mientras copia.\n"
+        "• ¿No ves la carpeta iCloud? Revisa que iCloud esté abierto y "
+        "con sesión iniciada, que «Fotos de iCloud» esté activado, "
+        "espera unos minutos con internet y busca «iCloud Photos» en "
+        "Imágenes. Ruta habitual: Imágenes\\iCloud Photos\\Downloads.\n\n"
+        "1. Elige la carpeta de iCloud donde están las fotos y vídeos.\n"
+        "2. Elige la carpeta de destino, por ejemplo en un disco externo.\n"
+        "3. Pulsa «Paso 1» y espera a que termine: copia las fotos y "
+        "los vídeos ordenados por fecha, sin convertir nada y sin "
+        "tocar los originales.\n"
+        "4. Pulsa «Paso 2»: crea la carpeta «Convertidas JPG» con todo "
+        "ordenado y solo las HEIC convertidas a JPG. Los vídeos se "
+        "copian tal cual, sin convertir.\n"
+        "Este programa nunca borra fotos ni vídeos de iCloud ni de la "
+        "carpeta de origen."
+    )).grid(row=1, column=0, sticky="w", pady=(0, 10))
+
+    def fila(r, texto_boton, var):
+        ttk.Button(frm, text=texto_boton,
+                   command=lambda: var.set(
+                       filedialog.askdirectory() or var.get())
+                   ).grid(row=r, column=0, sticky="w", pady=3)
+        ttk.Entry(frm, textvariable=var).grid(
+            row=r + 1, column=0, sticky="ew", pady=(0, 8))
+
+    fila(2, "1. Elegir carpeta de iCloud (origen)", origen_var)
+    fila(4, "2. Elegir carpeta de destino (disco externo)", destino_var)
+
+    botones = ttk.Frame(frm)
+    botones.grid(row=6, column=0, sticky="w", pady=6)
+    paso1_btn = ttk.Button(botones, text="Paso 1: Guardar ordenadas")
+    paso1_btn.pack(side="left", ipadx=10, ipady=8)
+    paso2_btn = ttk.Button(botones, text="Paso 2: Convertir a JPG")
+    paso2_btn.pack(side="left", padx=10, ipadx=10, ipady=8)
+
+    bar = ttk.Progressbar(frm, maximum=100)
+    bar.grid(row=7, column=0, sticky="ew", pady=4)
+    status = ttk.Label(frm, text="")
+    status.grid(row=8, column=0, sticky="w")
+    log = tk.Text(frm, height=9, wrap="word")
+    log.grid(row=9, column=0, sticky="nsew", pady=6)
+    frm.rowconfigure(9, weight=1)
+
+    btns = ttk.Frame(frm)
+    btns.grid(row=10, column=0, sticky="w")
+    open_btn = ttk.Button(btns, text="Abrir carpeta de destino",
+                          state="disabled")
+    open_btn.pack(side="left")
+    copy_btn = ttk.Button(btns, text="Copiar lista de errores",
+                          state="disabled")
+    copy_btn.pack(side="left", padx=6)
+
+    def say(txt):
+        log.insert("end", txt + "\n")
+        log.see("end")
+
+    if not PIL_OK:
+        say("Aviso: faltan Pillow/pillow-heif y así no se pueden "
+            "convertir las HEIC ni leer todas las fechas.\n"
+            "Cierra el programa y ábrelo con Iniciar.bat, que los "
+            f"instala solo la primera vez.\nDetalle: {PIL_ERROR}")
+
+    def abrir_destino():
+        d = destino_var.get().strip()
+        if d and Path(d).exists():
+            try:
+                os.startfile(d)  # Windows
+            except Exception as e:
+                messagebox.showinfo(
+                    "Abrir destino",
+                    f"No se pudo abrir sola. Ábrela tú:\n{d}\n\n{e}")
+        else:
+            messagebox.showinfo(
+                "Abrir destino",
+                "Todavía no hay carpeta de destino que abrir. "
+                "Elígela con el botón 2 y haz el Paso 1.")
+
+    open_btn.configure(command=abrir_destino)
+
+    def copiar_errores():
+        txt = "\n".join(f"{p} — {e}" for p, e in state["errors"])
+        root.clipboard_clear()
+        root.clipboard_append(txt or "Sin errores.")
+        status.configure(text="Lista de errores copiada.")
+
+    copy_btn.configure(command=copiar_errores)
+
+    def set_running(running):
+        state["running"] = running
+        estado = "disabled" if running else "normal"
+        paso1_btn.configure(state=estado)
+        paso2_btn.configure(state=estado)
+
+    def ejecutar(paso):
+        if state["running"]:
+            return
+        origen = origen_var.get().strip()
+        destino = destino_var.get().strip()
+        aviso = validar(origen, destino)
+        if aviso:
+            messagebox.showwarning("Antes de empezar", aviso)
+            return
+        if paso == 2 and not Path(destino).is_dir():
+            messagebox.showwarning(
+                "Primero el Paso 1",
+                "La carpeta de destino todavía no existe.\n\n"
+                "Haz primero el Paso 1 para guardar las fotos ordenadas "
+                "y después el Paso 2.")
+            return
+        set_running(True)
+        bar.configure(value=0)
+        status.configure(text="Revisando las fotos…")
+
+        def revisar():
+            try:
+                if paso == 1:
+                    items, excluded, _ = scan(origen, exclude=[destino])
+                    dest_root = Path(destino)
+                else:
+                    convertidas = Path(destino) / CARPETA_CONVERTIDAS
+                    items, excluded, _ = scan(destino, exclude=[convertidas])
+                    dest_root = convertidas
+            except Exception as e:
+                root.after(0, lambda e=e: terminar_con_aviso(
+                    "No se pudo revisar",
+                    f"Algo falló al revisar las carpetas:\n{e}\n\n"
+                    "No se ha tocado nada. Revisa que las carpetas "
+                    "existen y vuelve a intentarlo."))
+                return
+            if not items:
+                if paso == 1:
+                    txt = ("No hay fotos ni vídeos en la carpeta de "
+                           "iCloud elegida.\n\nElige otra carpeta con "
+                           "el botón 1 y vuelve a intentarlo.")
+                else:
+                    txt = ("No hay fotos ordenadas en el destino.\n\n"
+                           "Haz primero el Paso 1 y después el Paso 2.")
+                root.after(0, lambda txt=txt: terminar_con_aviso(
+                    "Nada que hacer", txt))
+                return
+            # Espacio: avisar antes, con salida, nunca a mitad.
+            necesario = total_size(items)
+            libre = free_space(dest_root)
+            if libre is not None and libre < necesario:
+                root.after(0, lambda: terminar_con_aviso(
+                    "No cabe en ese disco",
+                    f"Hacen falta unos {size_text(necesario)} y en ese "
+                    f"disco quedan {size_text(libre)} libres.\n\n"
+                    "No se ha tocado nada. Libera espacio o elige otra "
+                    "carpeta de destino con el botón 2."))
+                return
+            txt = resumen_previo(paso, items, excluded, dest_root)
+            if paso == 1 and aviso_destino_dentro(origen, destino):
+                txt += ("\n\nOjo: el destino está dentro de la carpeta "
+                        "de iCloud. Vale, pero si puedes, mejor en un "
+                        "disco externo.")
+            root.after(0, lambda: confirmar(paso, items, excluded,
+                                            dest_root, txt))
+
+        def terminar_con_aviso(titulo, txt):
+            set_running(False)
+            status.configure(text="")
+            messagebox.showwarning(titulo, txt)
+
+        def confirmar(paso, items, excluded, dest_root, txt):
+            if not messagebox.askokcancel("Esto es lo que va a pasar", txt):
+                set_running(False)
+                status.configure(text="Cancelado. No se ha tocado nada.")
+                return
+            say(txt)
+            say("")
+            threading.Thread(
+                target=trabajar, args=(paso, items, excluded, dest_root),
+                daemon=True).start()
+
+        def trabajar(paso, items, excluded, dest_root):
+            def prog(i, total, name):
+                root.after(0, lambda i=i, total=total, name=name: (
+                    bar.configure(value=100 * i / total if total else 100),
+                    status.configure(text=f"{i} de {total}: {name}")))
+            try:
+                done, errors = procesar(items, dest_root,
+                                        convertir=(paso == 2),
+                                        progress=prog)
+            except Exception as e:
+                # Ni un fallo gordo deja callejón: se cuenta y se sigue
+                # pudiendo corregir y reintentar.
+                root.after(0, lambda e=e: terminar_con_aviso(
+                    "Algo falló",
+                    f"El paso {paso} se paró por un error:\n{e}\n\n"
+                    "Lo ya copiado se queda como está y los originales "
+                    "no se han tocado. Puedes volver a pulsar el mismo "
+                    "paso: lo que ya esté hecho se salta."))
+                return
+            state["errors"] = errors + excluded
+
+            def finish():
+                set_running(False)
+                bar.configure(value=100)
+                open_btn.configure(state="normal")
+                copy_btn.configure(
+                    state="normal" if state["errors"] else "disabled")
+                status.configure(text=f"Paso {paso} terminado.")
+                say(resumen_final(paso, done, errors, excluded))
+                say("")
+            root.after(0, finish)
+
+        threading.Thread(target=revisar, daemon=True).start()
+
+    paso1_btn.configure(command=lambda: ejecutar(1))
+    paso2_btn.configure(command=lambda: ejecutar(2))
+    root.mainloop()
+
+
+def cli(argv):
+    """Uso sin ventana, para pruebas:
+    SacarFotos.py --paso1 ORIGEN DESTINO
+    SacarFotos.py --paso2 DESTINO
+    """
+    if len(argv) >= 2 and argv[0] == "--paso1":
+        origen, destino = argv[1], argv[2]
+        aviso = validar(origen, destino)
+        if aviso:
+            print(aviso)
+            return 2
+        items, excluded, _ = scan(origen, exclude=[destino])
+        print(resumen_previo(1, items, excluded, Path(destino)))
+        if not items:
+            print("Nada que hacer.")
+            return 0
+        done, errors = procesar(items, Path(destino), convertir=False)
+        print(resumen_final(1, done, errors, excluded))
+        return 0
+    if len(argv) >= 2 and argv[0] == "--paso2":
+        destino = argv[1]
+        convertidas = Path(destino) / CARPETA_CONVERTIDAS
+        items, excluded, _ = scan(destino, exclude=[convertidas])
+        print(resumen_previo(2, items, excluded, convertidas))
+        if not items:
+            print("Nada que hacer. Haz primero el Paso 1.")
+            return 0
+        done, errors = procesar(items, convertidas, convertir=True)
+        print(resumen_final(2, done, errors, excluded))
+        return 0
+    main()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(cli(sys.argv[1:]))
