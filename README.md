@@ -1,4 +1,4 @@
-# Sacar fotos de iCloud 1.1
+# Sacar fotos de iCloud 1.2
 
 Programa sencillo para Windows que saca las fotos y los vídeos de tu carpeta de iCloud, los deja ordenados por fecha en otra carpeta (por ejemplo un disco externo) y convierte las fotos HEIC del iPhone a JPG, que se abren en cualquier sitio.
 
@@ -68,6 +68,8 @@ Si no ves la carpeta de iCloud, revisa que iCloud esté instalado desde Microsof
 Mientras este programa copia, no cierres iCloud, no cierres sesión y no desconectes el disco externo. Y ojo: este programa no borra nada de iCloud, pero borrar tú después fotos dentro de la carpeta de iCloud sí podría borrarlas también de la nube, porque esa carpeta se sincroniza. **Haz copia y comprueba que está bien antes de borrar nada a mano.**
 
 ## Cómo se usa
+
+Al abrir el programa sale una primera pantalla de preparación: te recuerda descargar iCloud desde Microsoft Store, iniciar sesión con la misma cuenta de Apple del iPhone, activar «Fotos de iCloud», esperar a que descargue y conectar el disco externo. Solo pulsa «Ya lo he hecho, aceptar y entrar» cuando lo hayas hecho. Tiene botones para abrir Microsoft Store y la carpeta de iCloud. Si ya lo tienes hecho, marca «Ya lo tengo hecho, no volver a mostrar esta pantalla» y no saldrá más; puedes volver a verla cuando quieras con el botón «Preparación iCloud» de la ventana principal. Salir en esa pantalla no toca nada. El programa nunca te pedirá tu contraseña de Apple.
 
 1. Pulsa «1. Elegir carpeta de iCloud (origen)» y elige la carpeta donde están las fotos. Si encuentra tu carpeta habitual de iCloud, ya vendrá puesta; y recuerda las últimas carpetas que elegiste para la próxima vez. Con el botón «Abrir carpeta de iCloud» la abres en el Explorador cuando quieras.
 2. Pulsa «2. Elegir carpeta de destino» y elige la carpeta del disco externo donde quieres guardarlas.
