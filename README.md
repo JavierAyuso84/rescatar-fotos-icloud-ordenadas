@@ -1,4 +1,4 @@
-# Sacar fotos de iCloud
+# Sacar fotos de iCloud 1.1
 
 Programa sencillo para Windows que saca las fotos y los vídeos de tu carpeta de iCloud, los deja ordenados por fecha en otra carpeta (por ejemplo un disco externo) y convierte las fotos HEIC del iPhone a JPG, que se abren en cualquier sitio.
 
@@ -19,6 +19,10 @@ Sin fecha/
 ```
 
 Lo que no tenga fecha de captura va a `Sin fecha`. Los vídeos quedan ordenados por fecha junto a las fotos.
+
+Antes de copiar, el programa comprueba si hay fotos o vídeos que solo están en iCloud, sin descargar en este ordenador. No los abre para comprobarlo, así no fuerza una descarga masiva. Si detecta alguno, te avisa en lenguaje claro, te dice cuántos son y te da tres salidas: abrir la carpeta de iCloud en un clic para marcar «Mantener siempre en este dispositivo» o «Descargar ahora», seguir igualmente sabiendo que Windows/iCloud intentará descargarlos al copiar y puede tardar o fallar en alguno, o cancelar sin tocar nada. Los que fallen se saltan y quedan en la lista final.
+
+El programa no puede instalar iCloud, iniciar sesión con tu cuenta de Apple ni activar «Fotos de iCloud» por ti, y nunca te pedirá tu contraseña. Eso se hace en la aplicación iCloud de Windows.
 
 ### Paso 2: Convertir a JPG
 
@@ -65,7 +69,7 @@ Mientras este programa copia, no cierres iCloud, no cierres sesión y no descone
 
 ## Cómo se usa
 
-1. Pulsa «1. Elegir carpeta de iCloud (origen)» y elige la carpeta donde están las fotos.
+1. Pulsa «1. Elegir carpeta de iCloud (origen)» y elige la carpeta donde están las fotos. Si encuentra tu carpeta habitual de iCloud, ya vendrá puesta; y recuerda las últimas carpetas que elegiste para la próxima vez. Con el botón «Abrir carpeta de iCloud» la abres en el Explorador cuando quieras.
 2. Pulsa «2. Elegir carpeta de destino» y elige la carpeta del disco externo donde quieres guardarlas.
 3. Pulsa «Paso 1: Guardar ordenadas». Te dice cuántas fotos y vídeos hay, cuánto ocupan y dónde van a ir. Si estás de acuerdo, acepta y espera a que termine.
 4. Pulsa «Paso 2: Convertir a JPG» y espera a que termine.
