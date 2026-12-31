@@ -1,0 +1,153 @@
+SACAR FOTOS DE iCLOUD 1.0
+=========================
+
+Para qué sirve
+--------------
+Saca las fotos y los vídeos de tu carpeta de iCloud, los deja
+ordenados por fecha en otra carpeta (por ejemplo un disco externo) y
+convierte las fotos HEIC del iPhone a JPG, que se abren en cualquier
+sitio.
+
+Se hace en dos pasos, dentro del mismo programa, para evitar
+problemas. Este programa nunca borra fotos ni vídeos de iCloud ni de
+la carpeta de origen.
+
+Qué necesitas
+-------------
+- Windows.
+- La carpeta de iCloud con las fotos ya descargadas en el ordenador
+  (la que crea iCloud para Windows).
+- Una carpeta de destino con espacio libre suficiente, mejor en un
+  disco externo. Necesitas espacio para las fotos ordenadas y otro
+  tanto para las convertidas: en total, más o menos el doble de lo
+  que ocupen tus fotos.
+
+Cómo se abre
+------------
+Haz doble clic en Iniciar.bat.
+La primera vez prepara Python y dos piezas llamadas Pillow y
+pillow-heif. Puede tardar unos minutos y necesita internet solo esa
+primera vez. Después abre directamente.
+
+Si no tienes Python, Iniciar.bat intenta preparar uno privado para
+este programa sin tocar el del equipo. Si aun así te pide Python,
+instala Python 3.12 de 64 bits desde python.org marcando la casilla
+de añadirlo al PATH, y vuelve a abrir Iniciar.bat.
+
+Antes de empezar: preparar iCloud en Windows
+--------------------------------------------
+Haz esto una sola vez, con calma y con internet:
+
+1. Abre Microsoft Store, busca «iCloud» e instálalo. Es la
+   aplicación oficial de Apple para Windows.
+2. Abre iCloud e inicia sesión con la misma cuenta de Apple que
+   usas en el iPhone.
+3. Activa «Fotos de iCloud». Si te deja elegir carpeta, deja la que
+   propone o elige una con espacio libre suficiente.
+4. Espera a que descargue todas las fotos y vídeos. Puede tardar
+   mucho si tienes muchos: déjalo trabajando, con el ordenador
+   enchufado y sin cerrar iCloud.
+5. Conecta el disco externo antes de usar este programa y no lo
+   desconectes mientras copia.
+
+Comprobar que las fotos están descargadas de verdad
+---------------------------------------------------
+Esto es importante: a veces Windows solo muestra marcadores, como
+accesos directos a la nube, y la foto de verdad no está en el
+ordenador. Si copias así, puede tardar muchísimo o fallar.
+
+- Abre el Explorador de archivos y entra en la carpeta de fotos de
+  iCloud. La ruta habitual es:
+  C:\Users\tu-nombre\Pictures\iCloud Photos\Downloads
+  En español puede verse como Imágenes\iCloud Photos\Downloads.
+  En instalaciones antiguas también puede estar dentro de la carpeta
+  iCloudDrive, en Imágenes.
+- Mira los iconitos: una nube vacía o de contorno suele significar
+  «solo está en la nube». Una marca verde o un círculo verde lleno
+  suele significar «ya está descargado en este ordenador». El dibujo
+  exacto puede variar según la versión de Windows.
+- Para descargarlos: selecciona las fotos y vídeos (puedes pulsar
+  Ctrl+E para seleccionar todo), haz clic derecho y pulsa «Mantener
+  siempre en este dispositivo» o «Descargar ahora». El texto exacto
+  puede variar. Espera a que termine antes de usar este programa.
+- Una prueba sencilla: desconecta el wifi un momento y abre unas
+  cuantas fotos y vídeos de la carpeta. Si se abren bien, están
+  descargados. Vuelve a conectar el wifi después.
+
+Si no ves la carpeta de iCloud
+------------------------------
+No te quedes bloqueado, revisa esto en orden:
+
+1. ¿Está iCloud instalado desde Microsoft Store y abierto?
+2. ¿Has iniciado sesión con la misma cuenta de Apple del iPhone?
+3. ¿Está activado «Fotos de iCloud» dentro de la aplicación iCloud?
+4. Espera unos minutos con internet: la primera vez tarda en crear
+   la carpeta y empezar a descargar.
+5. En el Explorador, entra en Imágenes y busca una carpeta llamada
+   «iCloud Photos». También puedes buscar «iCloud» en el buscador de
+   Windows.
+6. Si sigue sin aparecer, cierra y vuelve a abrir iCloud, y si hace
+   falta reinicia el ordenador y vuelve a mirar en Imágenes.
+7. Comprueba que hay espacio libre en el disco del ordenador: si
+   está lleno, iCloud no puede descargar.
+
+Mientras este programa copia, no cierres iCloud, no cierres sesión y
+no desconectes el disco externo. Y tranquilo: este programa no borra
+nada de iCloud. Solo lee la carpeta y copia a tu destino. Ojo con
+borrar tú después fotos dentro de la carpeta de iCloud: eso sí
+podría borrarlas también de la nube, porque esa carpeta se
+sincroniza.
+
+Cómo se usa
+-----------
+1. Pulsa «1. Elegir carpeta de iCloud (origen)» y elige la carpeta
+   donde están las fotos.
+2. Pulsa «2. Elegir carpeta de destino» y elige la carpeta del disco
+   externo donde quieres guardarlas.
+3. Pulsa «Paso 1: Guardar ordenadas». Te dice cuántas fotos y vídeos
+   hay, cuánto ocupan y dónde van a ir. Si estás de acuerdo, acepta y
+   espera a que termine. Las fotos y los vídeos quedan copiados tal
+   cual, ordenados por año y mes junto a las fotos: 2024/2024-05,
+   etc. Los vídeos no se convierten en este paso. Lo que no tenga
+   fecha va a la carpeta «Sin fecha».
+4. Pulsa «Paso 2: Convertir a JPG». Crea dentro del destino la
+   carpeta «Convertidas JPG» con todo ordenado igual, pero solo las
+   HEIC convertidas a JPG. Las demás fotos se copian tal cual y los
+   vídeos también: no se convierten ni se borran, se copian tal cual
+   a «Convertidas JPG» y se quedan también en las ordenadas del
+   Paso 1. Nada del Paso 1 se borra.
+
+Al final, tus fotos y vídeos listos para usar están en «Convertidas
+JPG». Las ordenadas del Paso 1 quedan como copia de seguridad con
+los originales tal cual.
+
+Y los vídeos, ¿qué?
+-------------------
+También entran, igual que las fotos. En el Paso 1 se copian tal cual
+y quedan ordenados por fecha junto a las fotos, sin convertirlos. En
+el Paso 2 no se convierten ni se borran: se copian tal cual a
+«Convertidas JPG». Y de iCloud no se borra nunca ningún vídeo ni
+ninguna foto.
+
+Si sale un error
+----------------
+No pasa nada grave: el programa salta lo que no puede, sigue con el
+resto y al final te dice cuántos archivos procesó y cuáles fallaron.
+Los originales no se tocan.
+
+- Si te dice que falta una carpeta, elígela con los botones 1 o 2.
+- Si te dice que no cabe en el disco, libera espacio o elige otra
+  carpeta de destino.
+- Si una foto falla al convertir, queda en la lista de errores del
+  final. Puedes pulsar «Copiar lista de errores» y pegarla donde
+  quieras para pedir ayuda.
+- Puedes repetir el Paso 1 o el Paso 2 cuando quieras: lo que ya
+  esté hecho se salta y no se duplica.
+- Si cierras el programa a mitad, vuelve a abrirlo y repite el paso:
+  lo ya copiado se salta.
+
+Crear un ejecutable (opcional)
+------------------------------
+Si prefieres un programa .exe en vez de abrir Iniciar.bat, haz doble
+clic en Crear_EXE.bat. Deja el resultado en dist\SacarFotosICloud.
+Conserva toda esa carpeta y abre SacarFotosICloud.exe de dentro.
