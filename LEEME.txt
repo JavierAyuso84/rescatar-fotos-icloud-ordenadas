@@ -123,8 +123,9 @@ lo he hecho, aceptar y entrar» cuando lo hayas hecho. Tiene botones
 para abrir Microsoft Store y la carpeta de iCloud. Si ya lo tienes
 hecho, marca «Ya lo tengo hecho, no volver a mostrar esta pantalla»
 y no saldrá más; puedes volver a verla cuando quieras con el botón
-«Preparación iCloud» de la ventana principal. Salir en esa pantalla
-no toca nada. El programa nunca te pedirá tu contraseña de Apple.
+«Preparación iCloud» de la ventana principal. Si ya tienes tus fotos en una carpeta, pulsa «Entrar igualmente»
+y elígela a mano como origen: la pantalla solo guía y nunca
+bloquea el Paso 1. Salir ahora en esa pantalla no toca nada. El programa nunca te pedirá tu contraseña de Apple.
 
 1. Pulsa «1. Elegir carpeta de iCloud (origen)» y elige la carpeta
    donde están las fotos. Si el programa encuentra tu carpeta
