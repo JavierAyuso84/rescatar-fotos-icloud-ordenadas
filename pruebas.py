@@ -133,6 +133,80 @@ def main():
     check("validar sin destino avisa",
           "Falta la carpeta de destino" in sf.validar(str(origen), ""))
 
+    # --- v1.1: detección de sin descargar, sin abrir el archivo ---
+    check("placeholder OFFLINE",
+          sf.cloud_placeholder("x", attrs=sf.FILE_ATTRIBUTE_OFFLINE))
+    check("placeholder RECALL_ON_OPEN",
+          sf.cloud_placeholder("x", attrs=sf.FILE_ATTRIBUTE_RECALL_ON_OPEN))
+    check("placeholder RECALL_ON_DATA_ACCESS",
+          sf.cloud_placeholder(
+              "x", attrs=sf.FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS))
+    check("PINNED solo no es sin descargar",
+          not sf.cloud_placeholder("x", attrs=sf.FILE_ATTRIBUTE_PINNED))
+    check("UNPINNED solo no es sin descargar",
+          not sf.cloud_placeholder("x", attrs=sf.FILE_ATTRIBUTE_UNPINNED))
+    check("sin atributos no es sin descargar",
+          not sf.cloud_placeholder("x", attrs=None)
+          or os.name == "nt")
+    check("archivo normal no es sin descargar",
+          not sf.cloud_placeholder(origen / "IMG_0001.JPG"))
+
+    # Scan con atributos simulados: no debe abrir EXIF del marcador.
+    nube = base / "Nube"
+    nube.mkdir()
+    jpg_con_exif(nube / "IMG_9999.JPG")  # EXIF 2024-05, nombre sin fecha
+    jpg_con_exif(nube / "IMG_20240102_030405.JPG")
+    jpg_con_exif(nube / "normal.JPG")
+    orig_attrs = sf.windows_file_attributes
+    try:
+        sf.windows_file_attributes = lambda path: (
+            sf.FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS
+            if Path(path).name.startswith("IMG_") else 0)
+        items_nube, _, _ = sf.scan(nube)
+    finally:
+        sf.windows_file_attributes = orig_attrs
+    por_nombre = {i.path.name: i for i in items_nube}
+    check("scan marca sin descargar",
+          por_nombre["IMG_9999.JPG"].sin_descargar
+          and por_nombre["IMG_20240102_030405.JPG"].sin_descargar
+          and not por_nombre["normal.JPG"].sin_descargar)
+    check("sin descargar no abre EXIF",
+          por_nombre["IMG_9999.JPG"].date is None
+          and por_nombre["IMG_9999.JPG"].source == "Sin fecha")
+    check("sin descargar fecha por nombre",
+          por_nombre["IMG_20240102_030405.JPG"].date is not None
+          and por_nombre["IMG_20240102_030405.JPG"].date.year == 2024)
+    aviso = sf.aviso_sin_descargar(items_nube)
+    check("aviso sin descargar con número y ejemplos",
+          "2 de 3" in aviso and "IMG_9999.JPG" in aviso
+          and "Mantener siempre" in aviso)
+    check("resumen previo paso1 avisa sin descargar",
+          "sin descargar" in sf.resumen_previo(1, items_nube, [], destino))
+    check("sin pendientes no hay aviso",
+          sf.aviso_sin_descargar(
+              [i for i in items_nube if not i.sin_descargar]) == "")
+
+    # --- Facilidades seguras ---
+    cfg = base / "config.json"
+    os.environ["SACAR_FOTOS_CONFIG"] = str(cfg)
+    try:
+        check("guardar últimas carpetas",
+              sf.guardar_ultimas_carpetas(str(origen), str(destino)))
+        check("cargar últimas carpetas",
+              sf.cargar_ultimas_carpetas() == (str(origen), str(destino)))
+        sf.guardar_ultimas_carpetas(str(base / "no-existe"), str(destino))
+        check("carpeta recordada que ya no existe se descarta",
+              sf.cargar_ultimas_carpetas() == ("", str(destino)))
+    finally:
+        os.environ.pop("SACAR_FOTOS_CONFIG", None)
+    casa = base / "Casa"
+    habitual = casa / "Pictures" / "iCloud Photos" / "Downloads"
+    habitual.mkdir(parents=True)
+    check("propone carpeta iCloud habitual si existe",
+          sf.proponer_carpeta_icloud(casa) == str(habitual))
+    check("sin carpeta habitual propone nada",
+          sf.proponer_carpeta_icloud(base / "CasaVacia") == "")
+
     print(f"\nCarpeta de prueba: {base}")
     if fallos:
         print(f"FALLOS ({len(fallos)}): {fallos}")
