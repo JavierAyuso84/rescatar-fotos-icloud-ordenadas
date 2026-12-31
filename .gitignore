@@ -1,0 +1,11 @@
+*
+!*/
+!.gitignore
+!README.md
+!LEEME.txt
+!SacarFotos.py
+!pruebas.py
+!Iniciar.bat
+!Crear_EXE.bat
+!requirements.txt
+!.github/workflows/compilar-exe.yml
