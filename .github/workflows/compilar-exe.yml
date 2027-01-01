@@ -50,7 +50,7 @@ jobs:
           if ($p.ExitCode -ne 0) { throw "El ejecutable no abrió (código $($p.ExitCode))" }
           Write-Host "El ejecutable abre bien."
 
-      # La descarga y el Paso 1 van en procesos hijo del propio
+      # El Paso 1 va en un proceso hijo del propio
       # .exe (sin consola) que hablan por archivos: se comprueba
       # que el .exe compilado sabe ser hijo y responder, no solo
       # abrir la ventana.
@@ -60,11 +60,6 @@ jobs:
           $origen = New-Item -ItemType Directory -Force prueba-origen
           $destino = Join-Path $PWD "prueba-destino"
           Set-Content -Path (Join-Path $origen "IMG_20240101_120000.jpg") -Value "foto de prueba" -NoNewline
-          $proto1 = New-Item -ItemType Directory -Force prueba-proto-descarga
-          $p = Start-Process -FilePath dist/SacarFotosICloud.exe -ArgumentList @('--descargar-hijo', $origen.FullName, '--protocolo', $proto1.FullName) -Wait -PassThru
-          if ($p.ExitCode -ne 0) { throw "Hijo de descarga falló (código $($p.ExitCode))" }
-          $eventos = Get-Content (Join-Path $proto1 "eventos.jsonl") -Raw
-          if ($eventos -notmatch 'ya_descargadas') { throw "Hijo de descarga sin resultado: $eventos" }
           $proto2 = New-Item -ItemType Directory -Force prueba-proto-paso
           $p = Start-Process -FilePath dist/SacarFotosICloud.exe -ArgumentList @('--paso-hijo', '1', $origen.FullName, $destino, '--protocolo', $proto2.FullName) -PassThru
           $limite = (Get-Date).AddSeconds(60)
@@ -97,5 +92,5 @@ jobs:
           body: |
             Descarga SacarFotosICloud.exe y ábrelo en Windows.
             Programa en dos pasos para copiar fotos y vídeos de iCloud ordenados por fecha y convertir HEIC a JPG, sin borrar nada de iCloud.
-            Al abrir sale un asistente corto en dos ventanas: primero iCloud y Fotos de iCloud, después tu carpeta con la opción Descárgalas por mí. Luego elige destino y pulsa Paso 1 y Paso 2. Lee el README o el LEEME si tienes dudas.
+            Al abrir sale un asistente corto en dos ventanas: primero iCloud y Fotos de iCloud, después tu carpeta origen. Luego elige destino y pulsa Paso 1, que copia forzando la descarga, y Paso 2. Lee el README o el LEEME si tienes dudas.
           files: dist/SacarFotosICloud.exe
