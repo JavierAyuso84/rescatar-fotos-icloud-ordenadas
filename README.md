@@ -1,4 +1,4 @@
-# Sacar fotos de iCloud 1.3
+# Sacar fotos de iCloud 1.3.1
 
 Programa sencillo para Windows que saca las fotos y los vídeos de tu carpeta de iCloud, los deja ordenados por fecha en otra carpeta (por ejemplo un disco externo) y convierte las fotos HEIC del iPhone a JPG, que se abren en cualquier sitio.
 
@@ -109,3 +109,5 @@ Crea archivos ficticios en una carpeta temporal y comprueba el Paso 1 (ordenar s
 ## Licencia
 
 Aún sin licencia elegida. Hasta que se añada una, el código se puede ver y descargar para uso personal, pero no se concede permiso expreso para redistribuirlo o reutilizarlo en otros proyectos. Licencia propuesta pendiente de decisión: MIT.
+
+Si el programa no se abre: espera unos segundos la primera vez (Windows lo revisa), y si sale el aviso de Windows pulsa «Más información» y «Ejecutar de todas formas» solo si lo descargaste de la página oficial del programa. Si aun así no abre, busca ultimo_error.txt en la misma carpeta que el programa y pásalo a quien te lo pasó: ahí queda el detalle. No se toca ninguna foto.
