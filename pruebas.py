@@ -209,41 +209,60 @@ def main():
     check("sin carpeta habitual propone nada",
           sf.proponer_carpeta_icloud(base / "CasaVacia") == "")
 
-    # --- v1.2: primera pantalla de preparación ---
-    cfg2 = base / "config-preparacion.json"
+    # --- v1.4: asistente corto en dos ventanas ---
+    cfg2 = base / "config-asistente.json"
     os.environ["SACAR_FOTOS_CONFIG"] = str(cfg2)
     try:
-        check("preparación se muestra por defecto",
-              sf.mostrar_preparacion_al_abrir())
-        check("guardar no volver a mostrar preparación",
-              sf.guardar_no_mostrar_preparacion(True)
-              and not sf.mostrar_preparacion_al_abrir())
+        check("asistente se muestra por defecto",
+              sf.mostrar_asistente_al_abrir())
+        check("guardar no volver a mostrar el asistente",
+              sf.guardar_no_mostrar_asistente(True)
+              and not sf.mostrar_asistente_al_abrir())
         check("guardar carpetas no borra la preferencia",
               sf.guardar_ultimas_carpetas(str(origen), str(destino))
-              and not sf.mostrar_preparacion_al_abrir()
+              and not sf.mostrar_asistente_al_abrir()
               and sf.cargar_ultimas_carpetas()
               == (str(origen), str(destino)))
-        check("volver a mostrar preparación",
-              sf.guardar_no_mostrar_preparacion(False)
-              and sf.mostrar_preparacion_al_abrir())
+        check("volver a mostrar el asistente",
+              sf.guardar_no_mostrar_asistente(False)
+              and sf.mostrar_asistente_al_abrir())
+        # Quien marcó no ver la antigua preparación entra directo:
+        # se reutiliza la misma clave de configuración.
+        check("preferencia antigua de preparación se respeta",
+              sf.guardar_no_mostrar_preparacion(True)
+              and not sf.mostrar_asistente_al_abrir())
     finally:
         os.environ.pop("SACAR_FOTOS_CONFIG", None)
-    texto = sf.texto_preparacion(str(habitual))
-    check("texto preparación pasos y aceptar",
-          "Microsoft Store" in texto and "inicia sesión" in texto
-          and "Fotos de iCloud" in texto
-          and "Mantener siempre" in texto
-          and "disco externo" in texto
-          and "Solo pulsa" in texto
-          and "Entrar igualmente" in texto
-          and "elígela a mano" in texto
-          and "nunca te bloquea" in texto
-          and "contraseña" in texto)
-    check("texto preparación buena señal con carpeta",
-          "Buena señal" in texto and str(habitual) in texto)
-    check("texto preparación sin carpeta avisa sin bloquear",
-          "Todavía no he encontrado" in sf.texto_preparacion(""))
-    check("enlaces oficiales de preparación",
+    check("asistente 1 corto, una línea Fotos de iCloud",
+          "activa «Fotos de iCloud» para que bajen tus fotos"
+          in sf.TEXTO_ASISTENTE_1
+          and "misma cuenta del iPhone" in sf.TEXTO_ASISTENTE_1
+          and "contraseña" in sf.TEXTO_ASISTENTE_1
+          and len(sf.TEXTO_ASISTENTE_1) < 320)
+    check("asistente 2 carpeta y Descárgalas por mí opcional",
+          "carpeta de iCloud" in sf.TEXTO_ASISTENTE_2
+          and "Descárgalas por mí" in sf.TEXTO_ASISTENTE_2
+          and "opcional" in sf.TEXTO_ASISTENTE_2
+          and len(sf.TEXTO_ASISTENTE_2) < 320)
+    fuente_asistente = pathlib.Path(sf.__file__).read_text(
+        encoding="utf-8")
+    asistente_txt = fuente_asistente[
+        fuente_asistente.index("def mostrar_asistente(inicial"):
+        fuente_asistente.index("def abrir_destino")]
+    check("asistente botones exactos y salir siempre",
+          asistente_txt.count("Ya lo he hecho, continuar") == 2
+          and "Abrir Microsoft Store" in asistente_txt
+          and asistente_txt.count("Salir del programa") == 2
+          and "Descárgalas por mí" in asistente_txt
+          and "No volver a mostrar el asistente" in asistente_txt
+          and "Seguir con las que ya están" in asistente_txt
+          and "Cancelar espera" in asistente_txt)
+    check("primera ventana sin botón abrir carpeta iCloud",
+          'text="Abrir carpeta de iCloud"' not in asistente_txt
+          and "Entrar igualmente" not in asistente_txt)
+    check("botón Asistente en la principal para repetirlo",
+          'text="Asistente"' in fuente_asistente)
+    check("enlaces oficiales del asistente",
           sf.URL_ICLOUD_MICROSOFT_STORE.startswith("ms-windows-store://")
           and sf.URL_ICLOUD_WINDOWS.startswith(
               "https://support.apple.com/"))
