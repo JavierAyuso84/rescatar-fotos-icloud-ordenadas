@@ -181,7 +181,8 @@ def main():
     aviso = sf.aviso_sin_descargar(items_nube)
     check("aviso sin descargar con número y ejemplos",
           "2 de 3" in aviso and "IMG_9999.JPG" in aviso
-          and "Mantener siempre" in aviso)
+          and "forzando la descarga" in aviso
+          and "clic derecho" not in aviso)
     check("resumen previo paso1 avisa sin descargar",
           "sin descargar" in sf.resumen_previo(1, items_nube, [], destino))
     check("sin pendientes no hay aviso",
@@ -239,10 +240,10 @@ def main():
           and "misma cuenta del iPhone" in sf.TEXTO_ASISTENTE_1
           and "contraseña" in sf.TEXTO_ASISTENTE_1
           and len(sf.TEXTO_ASISTENTE_1) < 320)
-    check("asistente 2 carpeta y Descárgalas por mí opcional",
+    check("asistente 2 solo carpeta y Paso 1 forzando",
           "carpeta de iCloud" in sf.TEXTO_ASISTENTE_2
-          and "Descárgalas por mí" in sf.TEXTO_ASISTENTE_2
-          and "opcional" in sf.TEXTO_ASISTENTE_2
+          and "forzando la descarga" in sf.TEXTO_ASISTENTE_2
+          and "Descárgalas" not in sf.TEXTO_ASISTENTE_2
           and len(sf.TEXTO_ASISTENTE_2) < 320)
     fuente_asistente = pathlib.Path(sf.__file__).read_text(
         encoding="utf-8")
@@ -253,10 +254,11 @@ def main():
           asistente_txt.count("Ya lo he hecho, continuar") == 2
           and "Abrir Microsoft Store" in asistente_txt
           and asistente_txt.count("Salir del programa") == 2
-          and "Descárgalas por mí" in asistente_txt
+          and "Descárgalas" not in asistente_txt
+          and "Elegir carpeta" in asistente_txt
           and "No volver a mostrar el asistente" in asistente_txt
-          and "Seguir con las que ya están" in asistente_txt
-          and "Cancelar espera" in asistente_txt)
+          and "Seguir con las que ya están" not in asistente_txt
+          and "Cancelar espera" not in asistente_txt)
     check("primera ventana sin botón abrir carpeta iCloud",
           'text="Abrir carpeta de iCloud"' not in asistente_txt
           and "Entrar igualmente" not in asistente_txt)
@@ -267,125 +269,9 @@ def main():
           and sf.URL_ICLOUD_WINDOWS.startswith(
               "https://support.apple.com/"))
 
-    # --- v1.3: «Descargarlas por mí» opcional, atributos simulados ---
-    check("atributos_mantener pone PINNED y quita UNPINNED",
-          sf.atributos_mantener(sf.FILE_ATTRIBUTE_UNPINNED | 0x20)
-          == sf.FILE_ATTRIBUTE_PINNED | 0x20)
-    if os.name != "nt":
-        ok_marcar, motivo_marcar = sf.marcar_mantener_siempre(origen)
-        check("marcar fuera de Windows no falla, avisa",
-              not ok_marcar and "Windows" in motivo_marcar)
-    check("aviso sin descargar ofrece Descargarlas por mí opcional",
-          "Descargarlas por mí" in aviso and "opcional" in aviso)
-
-    nube2 = base / "Nube2"
-    (nube2 / "sub").mkdir(parents=True)
-    (nube2 / "a.jpg").write_bytes(b"a" * 100)
-    (nube2 / "sub" / "b.mov").write_bytes(b"b" * 100)
-    (nube2 / "ya.jpg").write_bytes(b"c" * 100)
-    estado_attrs = {
-        nube2 / "a.jpg": sf.FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS,
-        nube2 / "sub" / "b.mov": sf.FILE_ATTRIBUTE_OFFLINE,
-        nube2 / "ya.jpg": 0,
-    }
-    marcados = []
-
-    def marcar_fake(path, recursivo=False):
-        marcados.append((Path(path), recursivo))
-        return True, ""
-
-    def dormir_fake(_segundos):
-        # iCloud simulado: cada espera baja un archivo pendiente.
-        for ruta in list(estado_attrs):
-            if estado_attrs[ruta] & sf.ATRIBUTOS_SIN_DESCARGAR:
-                estado_attrs[ruta] = sf.FILE_ATTRIBUTE_PINNED
-                break
-
-    orig_attrs2 = sf.windows_file_attributes
-    try:
-        sf.windows_file_attributes = (
-            lambda path: estado_attrs.get(Path(path), 0))
-        progresos = []
-        res = sf.descargar_por_mi(
-            nube2, marcar=marcar_fake,
-            attrs_func=lambda path: estado_attrs.get(Path(path), 0),
-            dormir=dormir_fake,
-            progress=lambda quedan, total: progresos.append(
-                (quedan, total)))
-        check("descargar por mí completa con simulación",
-              res["estado"] == "descargadas" and not res["faltan"]
-              and res["pendientes_antes"] == 2)
-        check("descargar por mí marca raíz recursiva y pendientes",
-              (nube2, True) in marcados
-              and (nube2 / "a.jpg", False) in marcados
-              and (nube2 / "sub" / "b.mov", False) in marcados)
-        check("descargar por mí no marca lo ya descargado",
-              (nube2 / "ya.jpg", False) not in marcados)
-        check("descargar por mí progreso en cristiano",
-              progresos[0] == (2, 2) and progresos[-1] == (0, 2))
-        check("resumen descarga completa",
-              "ya están todas" in sf.resumen_descarga(res))
-
-        # Cancelar la espera: salida sin tocar nada, lista de faltan.
-        estado_attrs[nube2 / "a.jpg"] = (
-            sf.FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS)
-        res_cancel = sf.descargar_por_mi(
-            nube2, marcar=marcar_fake,
-            attrs_func=lambda path: estado_attrs.get(Path(path), 0),
-            dormir=lambda _s: None, cancelado=lambda: True)
-        check("cancelar espera devuelve faltan sin bloquear",
-              res_cancel["estado"] == "cancelado"
-              and res_cancel["cancelado"]
-              and res_cancel["faltan"] == [nube2 / "a.jpg"])
-        check("resumen cancelado ofrece seguir",
-              "seguir con las ya" in sf.resumen_descarga(res_cancel))
-
-        # Si no se puede marcar nada, vuelve enseguida sin esperar.
-        res_fallo = sf.descargar_por_mi(
-            nube2, marcar=lambda path, recursivo=False: (False, "no"),
-            attrs_func=lambda path: estado_attrs.get(Path(path), 0),
-            dormir=lambda _s: (_ for _ in ()).throw(
-                AssertionError("no debe esperar")))
-        check("si no se puede marcar no espera ni bloquea",
-              res_fallo["estado"] == "no_se_pudo_marcar"
-              and res_fallo["marcadas"] == 0
-              and len(res_fallo["errores"]) >= 1)
-        check("resumen fallo al marcar con salida",
-              "seguir" in sf.resumen_descarga(res_fallo)
-              and "No se ha borrado" in sf.resumen_descarga(res_fallo))
-
-        # Parte que quepa: solo marca lo que cabe, sin raíz recursiva.
-        estado_attrs[nube2 / "sub" / "b.mov"] = sf.FILE_ATTRIBUTE_OFFLINE
-        marcados.clear()
-        estado_parcial = dict(estado_attrs)
-        res_parcial = sf.descargar_por_mi(
-            nube2, marcar=marcar_fake, limite_bytes=150,
-            attrs_func=lambda path: sf.FILE_ATTRIBUTE_PINNED,
-            dormir=lambda _s: None)
-        check("descarga parcial solo la parte que cabe",
-              res_parcial["estado"] == "descargadas_parcial"
-              and res_parcial["parcial"]
-              and res_parcial["a_descargar"] == 1)
-        check("descarga parcial no marca raíz recursiva",
-              (nube2, True) not in marcados)
-        check("resumen parcial dice cuántas quedan",
-              "Quedan 1" in sf.resumen_descarga(res_parcial))
-
-        # Ya descargadas: no marca nada.
-        for ruta in list(estado_attrs):
-            estado_attrs[ruta] = 0
-        marcados.clear()
-        res_ya = sf.descargar_por_mi(
-            nube2, marcar=marcar_fake,
-            attrs_func=lambda path: 0, dormir=lambda _s: None)
-        check("ya descargadas no marca nada",
-              res_ya["estado"] == "ya_descargadas" and not marcados)
-    finally:
-        sf.windows_file_attributes = orig_attrs2
-
     # --- v1.3.1: arranque que no falla en silencio ---
     # Pillow/HEIC y cldapi no se cargan al importar ni al abrir:
-    # solo cuando hacen falta o al pulsar «Descargarlas por mí».
+    # solo cuando hacen falta.
     import subprocess
     codigo = (
         "import sys; sys.path.insert(0, r'%s'); import SacarFotos as sf;"
@@ -431,31 +317,12 @@ def main():
           < main_txt.index("root.after(150, buscar_carpetas"))
 
     # --- v1.4.1: atasco de iCloud no cuelga la ventana ---
-    # Probado en Windows real: «Descárgalas por mí» se quedó en
-    # «Mirando qué falta por descargar…» y ni seguir, ni cancelar,
-    # ni salir, ni la X cerraban. Ahora va en proceso hijo matable
-    # y copiar forzando la descarga se mantiene, que sí descarga.
+    # Probado en Windows real: escanear/marcar se atascaba y ni
+    # seguir, ni cancelar, ni salir, ni la X cerraban; copiar
+    # forzando la descarga sí descarga. Sin botón de descarga:
+    # Paso 1 en proceso hijo matable.
     import json as _json
     import time as _time
-    check("vigilancia sin eventos abandona",
-          sf.descarga_atascada(1000, 1000 - sf.SIN_RESPUESTA_SEGUNDOS - 1,
-                               1000, "mirando") == "sin_respuesta")
-    check("vigilancia con eventos recientes sigue",
-          sf.descarga_atascada(1000, 999, 999, "mirando") == "")
-    check("vigilancia esperando a la persona no cuenta",
-          sf.descarga_atascada(100000, 0, 0,
-                               "esperando_respuesta") == "")
-    check("vigilancia sin avance en descarga abandona",
-          sf.descarga_atascada(
-              10000, 9999, 10000 - sf.SIN_AVANCE_SEGUNDOS - 1,
-              "esperando_descarga") == "atascado")
-    check("resumen sin respuesta con salida",
-          "no responde" in sf.resumen_descarga(
-              {"estado": "sin_respuesta", "faltan": [],
-               "errores": []})
-          and "Paso 1" in sf.resumen_descarga(
-              {"estado": "sin_respuesta", "faltan": [],
-               "errores": []}))
     ya_sep, saltados_sep = sf.separar_sin_descargar(items_nube)
     check("separar sin descargar lista los saltados",
           len(ya_sep) == 1 and len(saltados_sep) == 2
@@ -488,27 +355,6 @@ def main():
             _time.sleep(0.1)
         return None
 
-    # Hijo de descarga con carpeta ya descargada: resultado solo.
-    proto1 = base / "proto-descarga-ok"
-    proc = sf.lanzar_hijo_descarga(origen, [destino], proto1)
-    evento = esperar_evento(proto1, "resultado")
-    proc.wait(timeout=20)
-    check("hijo descarga ya descargadas responde",
-          evento is not None
-          and evento["resultado"]["estado"] == "ya_descargadas")
-    # Hijo de descarga atascado (iCloud que nunca responde):
-    # pararlo es al instante, sin esperar a iCloud.
-    proto2 = base / "proto-descarga-atasco"
-    proc = sf.lanzar_hijo_descarga(origen, [], proto2,
-                                   simular_atasco=True)
-    check("hijo atascado avisa mirando y se queda",
-          esperar_evento(proto2, "mirando") is not None
-          and proc.poll() is None)
-    t0 = _time.monotonic()
-    sf.parar_hijo(proc)
-    proc.wait(timeout=10)
-    check("parar hijo atascado es al instante",
-          _time.monotonic() - t0 < 5 and proc.poll() is not None)
     # Hijo Paso 1 forzando: previo, respuesta y copia hecha.
     origen_hijo = base / "OrigenHijo"
     destino_hijo = base / "DestinoHijo"
@@ -561,19 +407,64 @@ def main():
           evento is not None and proc.poll() is not None)
     # La ventana nunca espera al hijo para salir/continuar/cancelar.
     fuente_v141 = pathlib.Path(sf.__file__).read_text(encoding="utf-8")
-    check("salir del asistente no espera a la descarga",
-          "Cancelando la espera para salir" not in fuente_v141
-          and "salir_pendiente" in fuente_v141)
-    check("continuar del asistente no se bloquea descargando",
-          'if state["descargando"]:\n                return' not in
-          fuente_v141)
+    check("asistente sin espera de descarga",
+          "Cancelando la espera" not in fuente_v141
+          and '"descargando"' not in fuente_v141)
     check("paso1 ofrece copiar forzando la descarga",
           "Copiar forzando la descarga" in fuente_v141
           and "Copiar solo las ya descargadas" in fuente_v141)
-    check("descarga y paso van en proceso hijo matable",
-          "lanzar_hijo_descarga" in fuente_v141
-          and "lanzar_hijo_paso" in fuente_v141
-          and "parar_hijo" in fuente_v141)
+    check("paso va en proceso hijo matable, sin botón descarga",
+          "lanzar_hijo_paso" in fuente_v141
+          and "parar_hijo" in fuente_v141
+          and "Descárgalas" not in fuente_v141
+          and "Descargarlas" not in fuente_v141
+          and "CfSetPinState" not in fuente_v141)
+
+    # Fecha tras copiar: en origen sin descargar no se lee EXIF y
+    # quedaba «Sin fecha» aunque el copiado sí trae fecha de
+    # captura (caso IMG_0064, 05/08/2024). Al copiar forzando, la
+    # fecha se lee del copiado y va a su año/mes.
+    origen_fecha = base / "OrigenFecha"
+    destino_fecha = base / "DestinoFecha"
+    origen_fecha.mkdir()
+    jpg_con_exif(origen_fecha / "IMG_0064.JPG",
+                 fecha="2024:08:05 20:49:00")
+    item_fecha = sf.Item(origen_fecha / "IMG_0064.JPG")
+    item_fecha.sin_descargar = True
+    item_fecha.date = None
+    item_fecha.source = "Sin fecha"
+    done_f, errors_f = sf.procesar([item_fecha], destino_fecha,
+                                   convertir=False)
+    check("fecha EXIF del copiado clasifica año/mes",
+          (destino_fecha / "2024" / "2024-08" / "IMG_0064.JPG").exists()
+          and not (destino_fecha / "Sin fecha" / "IMG_0064.JPG").exists()
+          and done_f["sin fecha"] == 0 and not errors_f)
+    # Repetir: ya estaba en su carpeta, sin duplicar.
+    item_fecha2 = sf.Item(origen_fecha / "IMG_0064.JPG")
+    item_fecha2.sin_descargar = True
+    done_f2, errors_f2 = sf.procesar([item_fecha2], destino_fecha,
+                                     convertir=False)
+    check("repetir con fecha del copiado no duplica",
+          done_f2["ya estaban"] == 1 and not errors_f2
+          and not (destino_fecha / "2024" / "2024-08"
+                   / "IMG_0064 (2).JPG").exists())
+    # Copia anterior mal colocada en «Sin fecha»: se recoloca.
+    destino_mal = base / "DestinoMal"
+    (destino_mal / "Sin fecha").mkdir(parents=True)
+    shutil.copyfile(origen_fecha / "IMG_0064.JPG",
+                    destino_mal / "Sin fecha" / "IMG_0064.JPG")
+    item_fecha3 = sf.Item(origen_fecha / "IMG_0064.JPG")
+    item_fecha3.sin_descargar = True
+    done_f3, errors_f3 = sf.procesar([item_fecha3], destino_mal,
+                                     convertir=False)
+    check("copia en Sin fecha se recoloca por EXIF del copiado",
+          (destino_mal / "2024" / "2024-08" / "IMG_0064.JPG").exists()
+          and not (destino_mal / "Sin fecha" / "IMG_0064.JPG").exists()
+          and not errors_f3)
+    check("fecha_de_copiado lee EXIF del destino",
+          sf.fecha_de_copiado(
+              destino_fecha / "2024" / "2024-08" / "IMG_0064.JPG",
+              origen_fecha / "IMG_0064.JPG")[0].year == 2024)
 
     print(f"\nCarpeta de prueba: {base}")
     if fallos:
