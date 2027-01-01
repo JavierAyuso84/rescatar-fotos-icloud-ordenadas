@@ -1,4 +1,4 @@
-# Sacar fotos de iCloud 1.2
+# Sacar fotos de iCloud 1.3
 
 Programa sencillo para Windows que saca las fotos y los vídeos de tu carpeta de iCloud, los deja ordenados por fecha en otra carpeta (por ejemplo un disco externo) y convierte las fotos HEIC del iPhone a JPG, que se abren en cualquier sitio.
 
@@ -20,7 +20,7 @@ Sin fecha/
 
 Lo que no tenga fecha de captura va a `Sin fecha`. Los vídeos quedan ordenados por fecha junto a las fotos.
 
-Antes de copiar, el programa comprueba si hay fotos o vídeos que solo están en iCloud, sin descargar en este ordenador. No los abre para comprobarlo, así no fuerza una descarga masiva. Si detecta alguno, te avisa en lenguaje claro, te dice cuántos son y te da tres salidas: abrir la carpeta de iCloud en un clic para marcar «Mantener siempre en este dispositivo» o «Descargar ahora», seguir igualmente sabiendo que Windows/iCloud intentará descargarlos al copiar y puede tardar o fallar en alguno, o cancelar sin tocar nada. Los que fallen se saltan y quedan en la lista final.
+Antes de copiar, el programa comprueba si hay fotos o vídeos que solo están en iCloud, sin descargar en este ordenador. No los abre para comprobarlo, así no fuerza una descarga masiva. Si detecta alguno, te avisa en lenguaje claro, te dice cuántos son y te da salidas en un clic. La fácil es **«Descargarlas por mí»**: el programa marca él mismo «Mantener siempre en este dispositivo» en la carpeta y en todo lo que hay dentro y espera a que iCloud descargue, diciéndote cuántas quedan. Es **opcional, nunca obligatorio**: si se atasca o no funciona en tu ordenador, puedes pulsar «Seguir con las que ya están» o «Cancelar espera» y el Paso 1 sigue pudiendo hacerse. También puedes abrir la carpeta de iCloud para marcarlo a mano, seguir igualmente sabiendo que Windows/iCloud intentará descargarlos al copiar y puede tardar o fallar en alguno, o cancelar sin tocar nada. Los que fallen se saltan y quedan en la lista final. Antes de descargar, el programa comprueba que quepa en el disco; si no cabe todo, te lo dice y te ofrece descargar solo una parte que quepa, seguir con las ya descargadas o cancelar.
 
 El programa no puede instalar iCloud, iniciar sesión con tu cuenta de Apple ni activar «Fotos de iCloud» por ti, y nunca te pedirá tu contraseña. Eso se hace en la aplicación iCloud de Windows.
 
@@ -60,7 +60,8 @@ Esto es importante: a veces Windows solo muestra marcadores, como accesos direct
 
 - Abre el Explorador de archivos y entra en la carpeta de fotos de iCloud. La ruta habitual es `C:\Users\tu-nombre\Pictures\iCloud Photos\Downloads`. En español puede verse como `Imágenes\iCloud Photos\Downloads`.
 - Mira los iconitos: una nube vacía o de contorno suele significar «solo está en la nube». Una marca verde o un círculo verde lleno suele significar «ya está descargado en este ordenador». El dibujo exacto puede variar según la versión de Windows.
-- Para descargarlos: selecciona las fotos y vídeos (puedes pulsar Ctrl+E para seleccionar todo), haz clic derecho y pulsa **«Mantener siempre en este dispositivo»** o **«Descargar ahora»**. El texto exacto puede variar. Espera a que termine antes de usar este programa.
+- Para descargarlos sin pelearte con el Explorador: entra en el programa y pulsa el botón opcional **«Descargarlas por mí»**. El programa marca «Mantener siempre en este dispositivo» por ti y espera a que iCloud baje las fotos, con progreso y salidas para seguir con las ya descargadas o cancelar la espera si se atasca.
+- O a mano: selecciona las fotos y vídeos (puedes pulsar Ctrl+E para seleccionar todo), haz clic derecho y pulsa **«Mantener siempre en este dispositivo»** o **«Descargar ahora»**. El texto exacto puede variar. Espera a que termine antes de usar este programa.
 - Una prueba sencilla: desconecta el wifi un momento y abre unas cuantas fotos y vídeos de la carpeta. Si se abren bien, están descargados. Vuelve a conectar el wifi después.
 
 Si no ves la carpeta de iCloud, revisa que iCloud esté instalado desde Microsoft Store, que hayas iniciado sesión con la misma cuenta del iPhone, que «Fotos de iCloud» esté activado y que haya espacio libre en el disco. La primera vez tarda en crear la carpeta y empezar a descargar.
@@ -73,8 +74,9 @@ Al abrir el programa sale una primera pantalla de preparación: te recuerda desc
 
 1. Pulsa «1. Elegir carpeta de iCloud (origen)» y elige la carpeta donde están las fotos. Si encuentra tu carpeta habitual de iCloud, ya vendrá puesta; y recuerda las últimas carpetas que elegiste para la próxima vez. Con el botón «Abrir carpeta de iCloud» la abres en el Explorador cuando quieras.
 2. Pulsa «2. Elegir carpeta de destino» y elige la carpeta del disco externo donde quieres guardarlas.
-3. Pulsa «Paso 1: Guardar ordenadas». Te dice cuántas fotos y vídeos hay, cuánto ocupan y dónde van a ir. Si estás de acuerdo, acepta y espera a que termine.
-4. Pulsa «Paso 2: Convertir a JPG» y espera a que termine.
+3. Si quieres, pulsa antes el botón opcional «Descargarlas por mí» para que el programa marque «Mantener siempre en este dispositivo» y espere a que iCloud descargue las fotos a este ordenador. No es obligatorio: si se atasca, sigue con las que ya están.
+4. Pulsa «Paso 1: Guardar ordenadas». Te dice cuántas fotos y vídeos hay, cuánto ocupan y dónde van a ir. Si estás de acuerdo, acepta y espera a que termine.
+5. Pulsa «Paso 2: Convertir a JPG» y espera a que termine.
 
 ## Ejecutar desde el código
 
