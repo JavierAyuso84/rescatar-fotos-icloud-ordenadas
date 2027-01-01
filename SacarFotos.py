@@ -1,4 +1,4 @@
-"""Sacar fotos de iCloud 1.3
+"""Sacar fotos de iCloud 1.3.1
 
 Programa sencillo en dos pasos, pensado para quien no controla mucho
 de informática:
@@ -51,12 +51,13 @@ import shutil
 import struct
 import sys
 import threading
+import traceback
 import webbrowser
 import time
 from datetime import datetime, timedelta
 from pathlib import Path
 
-VERSION = "1.3"
+VERSION = "1.3.1"
 CARPETA_CONVERTIDAS = "Convertidas JPG"
 # Enlaces oficiales para preparar iCloud en Windows. El programa solo
 # los abre; nunca pide la contraseña de Apple ni inicia sesión.
@@ -557,19 +558,33 @@ def proponer_carpeta_icloud(home=None):
             continue
     return ""
 
-# Pillow y pillow-heif hacen falta para leer fechas EXIF y convertir.
-# Si faltan, el programa lo dice claro y no se queda pillado: el
-# Iniciar.bat los instala solo la primera vez.
-try:
-    from PIL import Image, ImageOps
-    from pillow_heif import register_heif_opener
-    register_heif_opener()
-    PIL_OK = True
-    PIL_ERROR = ""
-except Exception as e:  # pragma: no cover - depende del equipo
-    Image = ImageOps = None
-    PIL_OK = False
-    PIL_ERROR = f"{type(e).__name__}: {e}"
+# Pillow y pillow-heif hacen falta para leer fechas EXIF y convertir,
+# pero NO para abrir la ventana. Se cargan solo cuando hacen falta
+# (al revisar fechas o convertir), nunca al arrancar: si una DLL de
+# HEIC falla o el antivirus la retiene en un equipo, la ventana abre
+# igual y el fallo se cuenta cuando se usa, sin callejón. Igual que
+# «Descargarlas por mí», nada frágil de Windows se carga al arrancar.
+Image = ImageOps = None
+PIL_OK = None  # None = aún no se ha intentado cargar
+PIL_ERROR = ""
+
+
+def cargar_pil():
+    """Carga Pillow/pillow-heif la primera vez que hacen falta."""
+    global Image, ImageOps, PIL_OK, PIL_ERROR
+    if PIL_OK is not None:
+        return PIL_OK
+    try:
+        from PIL import Image as _Image, ImageOps as _ImageOps
+        from pillow_heif import register_heif_opener
+        register_heif_opener()
+        Image, ImageOps = _Image, _ImageOps
+        PIL_OK, PIL_ERROR = True, ""
+    except Exception as e:  # depende del equipo; se cuenta y se sigue
+        Image = ImageOps = None
+        PIL_OK = False
+        PIL_ERROR = f"{type(e).__name__}: {e}"
+    return PIL_OK
 
 
 def ext(p):
@@ -688,7 +703,7 @@ def photo_date(p, cache):
     JSON de Takeout, EXIF fecha general, fecha de vídeo, nombre de
     archivo, sin fecha. Nunca la fecha de descarga del archivo."""
     exif_general = None
-    if PIL_OK and ext(p) in CONVERT | COPY_PHOTO:
+    if ext(p) in CONVERT | COPY_PHOTO and cargar_pil():
         try:
             with Image.open(p) as im:
                 e = im.getexif()
@@ -902,7 +917,7 @@ def unique_path(folder, name, used):
 def convert_heic(src, out, date):
     """Convierte HEIC/HEIF a JPG conservando EXIF y perfil de color,
     como en el Conversor v1.1 probado."""
-    if not PIL_OK:
+    if not cargar_pil():
         raise RuntimeError(
             "Faltan Pillow/pillow-heif. Cierra el programa y ábrelo con "
             "Iniciar.bat, que los instala solo la primera vez. "
@@ -1159,8 +1174,12 @@ def main():
     root = tk.Tk()
     root.title(f"Sacar fotos de iCloud {VERSION}")
     root.minsize(700, 680)
-    if mostrar_preparacion_al_abrir():
-        root.withdraw()
+    # La ventana principal se ve desde el primer momento. Antes se
+    # ocultaba (withdraw) mientras salía la preparación como ventana
+    # hija suya: en Windows una ventana hija de una oculta puede
+    # quedar invisible y parecer que el programa «no hace nada».
+    root.update_idletasks()
+    root.lift()
     origen_var, destino_var = tk.StringVar(), tk.StringVar()
     state = {"errors": [], "running": False, "descargando": False,
              "cancelar_descarga": None, "seguir_tras_descarga": False}
@@ -1267,12 +1286,6 @@ def main():
         say("He puesto las últimas carpetas que elegiste. "
             "Cámbialas con los botones 1 y 2 si quieres otras.")
 
-    if not PIL_OK:
-        say("Aviso: faltan Pillow/pillow-heif y así no se pueden "
-            "convertir las HEIC ni leer todas las fechas.\n"
-            "Cierra el programa y ábrelo con Iniciar.bat, que los "
-            f"instala solo la primera vez.\nDetalle: {PIL_ERROR}")
-
     def abrir_carpeta(ruta, titulo):
         if ruta and Path(ruta).exists():
             try:
@@ -1334,6 +1347,11 @@ def main():
         dlg = tk.Toplevel(root)
         dlg.title("Preparación de iCloud")
         dlg.transient(root)
+        dlg.lift()
+        try:
+            dlg.focus_force()
+        except Exception:
+            pass
         dlg.grab_set()
         carpeta = origen_var.get().strip()
         if not carpeta or not Path(carpeta).is_dir():
@@ -1802,12 +1820,17 @@ def main():
 
     paso1_btn.configure(command=lambda: ejecutar(1))
     paso2_btn.configure(command=lambda: ejecutar(2))
+    root.update_idletasks()
+    root.lift()
+    try:
+        root.focus_force()
+    except Exception:
+        pass
     if mostrar_preparacion_al_abrir():
-        if mostrar_preparacion(inicial=True):
-            root.deiconify()
-        else:
+        if not mostrar_preparacion(inicial=True):
             root.destroy()
             return
+        root.lift()
     root.mainloop()
 
 
@@ -1877,5 +1900,100 @@ def cli(argv):
     return 0
 
 
+def _carpeta_del_programa():
+    """Carpeta del .exe (o del .py), para dejar ultimo_error.txt."""
+    try:
+        if getattr(sys, "frozen", False):
+            return Path(sys.executable).resolve().parent
+        return Path(__file__).resolve().parent
+    except Exception:
+        return Path.cwd()
+
+
+def guardar_ultimo_error(texto):
+    """Deja ultimo_error.txt junto al programa; si no puede, en Temp.
+
+    Devuelve la ruta escrita o ''. Nunca lanza: es la red de
+    seguridad para que un fallo al arrancar no sea invisible en el
+    .exe sin consola.
+    """
+    candidatas = []
+    try:
+        candidatas.append(_carpeta_del_programa())
+    except Exception:
+        pass
+    for var in ("TEMP", "TMP", "APPDATA"):
+        if os.environ.get(var):
+            candidatas.append(Path(os.environ[var]))
+    candidatas.append(Path.home())
+    for carpeta in candidatas:
+        try:
+            ruta = carpeta / "ultimo_error.txt"
+            ruta.write_text(texto, encoding="utf-8")
+            return str(ruta)
+        except Exception:
+            continue
+    return ""
+
+
+def avisar_error_arranque(texto, ruta_error):
+    """Mensaje visible aunque tkinter sea lo que ha fallado."""
+    mensaje = (
+        "Sacar fotos de iCloud no ha podido abrirse.\n\n"
+        "No se ha tocado ninguna foto.\n"
+        + (f"El detalle ha quedado en:\n{ruta_error}\n\n"
+           if ruta_error else "")
+        + "Pásale ese archivo (o una foto de esta ventana) a quien "
+          "te pasó el programa.\n\n" + texto[:1200])
+    if os.name == "nt":
+        try:
+            import ctypes
+            ctypes.windll.user32.MessageBoxW(
+                None, mensaje, "Sacar fotos de iCloud", 0x10)
+            return
+        except Exception:
+            pass
+    try:
+        import tkinter as tk
+        from tkinter import messagebox
+        raiz = tk.Tk()
+        raiz.withdraw()
+        messagebox.showerror("Sacar fotos de iCloud", mensaje)
+        raiz.destroy()
+    except Exception:
+        print(mensaje, file=sys.stderr)
+
+
+def arranque(argv):
+    """Entrada con red de seguridad: nada de fallar en silencio.
+
+    El .exe va sin consola (--windowed), así que cualquier error
+    antes de la ventana era invisible («no hace nada»). Ahora queda
+    ultimo_error.txt junto al programa y sale un mensaje.
+    """
+    if argv[:1] == ["--comprobar-arranque"]:
+        # Prueba automática en Windows: abre y cierra la ventana de
+        # verdad, sin enseñar la preparación ni tocar fotos. Si esto
+        # falla, el error queda en ultimo_error.txt y sale código 1.
+        import tkinter as tk
+        raiz = tk.Tk()
+        raiz.title(f"Sacar fotos de iCloud {VERSION}")
+        raiz.update_idletasks()
+        raiz.update()
+        raiz.destroy()
+        return 0
+    return cli(argv)
+
+
 if __name__ == "__main__":
-    raise SystemExit(cli(sys.argv[1:]))
+    try:
+        raise SystemExit(arranque(sys.argv[1:]))
+    except SystemExit:
+        raise
+    except BaseException:
+        detalle = traceback.format_exc()
+        ruta = guardar_ultimo_error(
+            f"Sacar fotos de iCloud {VERSION}\n"
+            f"{datetime.now():%Y-%m-%d %H:%M:%S}\n\n{detalle}")
+        avisar_error_arranque(detalle, ruta)
+        raise SystemExit(1)
