@@ -1,4 +1,4 @@
-"""Sacar fotos de iCloud 1.4
+"""Sacar fotos de iCloud 1.4.1
 
 Programa sencillo en dos pasos, pensado para quien no controla mucho
 de informática:
@@ -22,8 +22,15 @@ forzar una descarga masiva. Como opción, nunca obligatoria, el botón
 dispositivo» en la carpeta y en todo lo que hay dentro y espera a
 que iCloud descargue, con salidas para seguir con las ya descargadas
 o cancelar la espera sin tocar nada si se atasca o no funciona.
-También se puede abrir la carpeta para marcarlo a mano o seguir
-igualmente.
+Esa descarga va en un proceso hijo aparte que se puede parar al
+instante: en la v1.4, si iCloud no respondía al mirar qué faltaba,
+«Seguir», «Cancelar», «Salir» y la X esperaban a un hilo atascado
+y la ventana quedaba pillada. Desde la v1.4.1 ninguna salida
+espera a iCloud, no hay escaneo automático al llegar a la segunda
+ventana del asistente y, si iCloud deja de responder, el intento
+se abandona solo y se puede seguir con lo ya descargado. El Paso 1
+también puede copiar solo lo ya descargado y saltar lo demás,
+listándolo, sin abrirlo.
 
 Al abrir muestra un asistente corto en dos ventanas: primero si ya
 has descargado iCloud, iniciado sesión y activado «Fotos de
@@ -51,7 +58,9 @@ import os
 import re
 import shutil
 import struct
+import subprocess
 import sys
+import tempfile
 import threading
 import traceback
 import webbrowser
@@ -59,7 +68,7 @@ import time
 from datetime import datetime, timedelta
 from pathlib import Path
 
-VERSION = "1.4"
+VERSION = "1.4.1"
 CARPETA_CONVERTIDAS = "Convertidas JPG"
 # Enlaces oficiales para preparar iCloud en Windows. El programa solo
 # los abre; nunca pide la contraseña de Apple ni inicia sesión.
@@ -271,12 +280,15 @@ def marcar_mantener_siempre(path, recursivo=False):
     return False, "; ".join(errores)
 
 
-def listar_para_descargar(origen, exclude=()):
+def listar_para_descargar(origen, exclude=(), progress=None):
     """(carpetas, archivos) foto/vídeo del origen, sin abrir nada.
 
     Archivos: lista de (ruta, tamaño, sin_descargar). No sigue
     enlaces y no entra en las carpetas excluidas (el destino si está
     dentro del origen). Solo mira nombres, tamaños y atributos.
+    `progress(cuántos)` avisa según avanza, para que quien espera
+    sepa que sigue vivo; si iCloud se atasca en un archivo, dejan
+    de llegar avisos y el proceso hijo se puede parar.
     """
     origen = Path(origen)
     excluidas = set()
@@ -312,12 +324,18 @@ def listar_para_descargar(origen, exclude=()):
             except OSError:
                 size = 0
             archivos.append((p, size, cloud_placeholder(p)))
+            if progress:
+                try:
+                    progress(len(archivos))
+                except Exception:
+                    pass
     return carpetas, archivos
 
 
 def descargar_por_mi(origen, exclude=(), progress=None, cancelado=None,
                      marcar=None, attrs_func=None, dormir=None,
-                     intervalo=3, limite_bytes=None):
+                     intervalo=3, limite_bytes=None, listado=None,
+                     latido=None):
     """Marca «Mantener siempre» y espera a que iCloud descargue.
 
     Opcional y sin callejón: si no se puede marcar nada, vuelve
@@ -334,7 +352,13 @@ def descargar_por_mi(origen, exclude=(), progress=None, cancelado=None,
     attrs_func = attrs_func or windows_file_attributes
     dormir = dormir or time.sleep
     origen = Path(origen)
-    carpetas, archivos = listar_para_descargar(origen, exclude=exclude)
+    # Con `listado` ya hecho no se vuelve a escanear la carpeta:
+    # escanear iCloud dos veces es pedir dos veces el atasco.
+    if listado is None:
+        carpetas, archivos = listar_para_descargar(
+            origen, exclude=exclude)
+    else:
+        carpetas, archivos = listado
     pendientes = [(p, s) for p, s, sin in archivos if sin]
     resultado = {
         "total": len(archivos),
@@ -363,14 +387,23 @@ def descargar_por_mi(origen, exclude=(), progress=None, cancelado=None,
     # y así no se cambia su estado sin necesidad. En modo parcial no
     # se marca la raíz recursiva, porque bajaría también lo que no
     # cabe; solo los archivos elegidos.
+    def avisar_latido():
+        if latido:
+            try:
+                latido()
+            except Exception:
+                pass
+
     if not resultado["parcial"]:
         for carpeta in [origen] + carpetas:
+            avisar_latido()
             ok, motivo = marcar(carpeta, recursivo=(carpeta == origen))
             if ok:
                 resultado["marcadas"] += 1
             else:
                 resultado["errores"].append((carpeta, motivo))
     for p, _s in a_marcar:
+        avisar_latido()
         ok, motivo = marcar(p, recursivo=False)
         if ok:
             resultado["marcadas"] += 1
@@ -383,6 +416,7 @@ def descargar_por_mi(origen, exclude=(), progress=None, cancelado=None,
         resultado["estado"] = "no_se_pudo_marcar"
         return resultado
     while True:
+        avisar_latido()
         faltan = [p for p in rutas
                   if cloud_placeholder(p, attrs=attrs_func(p))]
         if progress:
@@ -433,6 +467,13 @@ def resumen_descarga(resultado):
                  "bajándolas por su cuenta. Puedes seguir con las ya "
                  "descargadas o volver a pulsar «Descargarlas por "
                  "mí» otro rato."]
+    elif estado in ("sin_respuesta", "atascado"):
+        lines = ["iCloud no responde en este ordenador, así que he "
+                 "parado el intento para no dejarte esperando. No "
+                 "se ha borrado ni movido nada. Puedes seguir con "
+                 "las ya descargadas en el Paso 1, que copia solo "
+                 "esas y salta las demás, o volver a intentarlo "
+                 "otro rato con «Descargarlas por mí»."]
     else:
         lines = [f"Quedan {len(faltan)} por descargar."]
     if errores:
@@ -442,7 +483,8 @@ def resumen_descarga(resultado):
             lines.append(f"  No se pudo marcar: {p} — {e}")
         if len(errores) > 20:
             lines.append(f"  … y {len(errores) - 20} más")
-    if faltan and estado in ("cancelado", "no_se_pudo_marcar"):
+    if faltan and estado in ("cancelado", "no_se_pudo_marcar",
+                             "sin_respuesta", "atascado"):
         lines.append("Faltan por descargar, por si quieres "
                      "reintentarlo:")
         for p in faltan[:20]:
@@ -452,6 +494,448 @@ def resumen_descarga(resultado):
     lines.append("No se ha borrado ninguna foto ni ningún vídeo de "
                  "iCloud ni del origen.")
     return "\n".join(lines)
+
+
+# --- Descarga en proceso hijo matable (v1.4.1) --------------------
+# En la v1.4 la descarga iba en un hilo y las salidas esperaban a
+# que ese hilo terminara. Probado en un Windows real: iCloud no
+# respondía al mirar qué faltaba (ni en una carpeta normal de
+# iCloud Drive ni en Fotos de iCloud), el hilo no volvía nunca y
+# ni «Seguir con las que ya están», ni «Cancelar espera», ni
+# «Salir del programa», ni la X cerraban la ventana. Hubo que
+# finalizar el proceso a mano. Un hilo atascado en una llamada a
+# iCloud no se puede matar; un proceso hijo sí, al instante y sin
+# esperar a que responda. Por eso escanear, marcar y esperar a
+# iCloud va ahora en un hijo aparte (--descargar-hijo) y la
+# ventana nunca espera a ese hijo para seguir, cancelar o cerrar.
+# El hijo habla con la ventana por archivos en una carpeta
+# temporal (eventos.jsonl y respuesta.txt), no por la salida
+# estándar: el .exe va sin consola (--windowed) y ahí la salida
+# estándar no es fiable, un archivo sí.
+SIN_RESPUESTA_SEGUNDOS = 90
+SIN_AVANCE_SEGUNDOS = 300
+
+
+def descarga_atascada(ahora, ultimo_evento, ultimo_avance, fase):
+    """'' si va bien, o el estado de atasco. Función pura.
+
+    Sin ningún evento del hijo en SIN_RESPUESTA_SEGUNDOS, iCloud
+    no responde: se abandona el intento. Esperando la descarga,
+    si en SIN_AVANCE_SEGUNDOS no baja ni una foto más, también se
+    abandona (lo marcado puede seguir bajando por su cuenta).
+    Esperando a que la persona responda a un diálogo no cuenta:
+    ahí quien tarda es la persona, no iCloud.
+    """
+    if fase == "esperando_respuesta":
+        return ""
+    if ahora - ultimo_evento > SIN_RESPUESTA_SEGUNDOS:
+        return "sin_respuesta"
+    if (fase == "esperando_descarga"
+            and ahora - ultimo_avance > SIN_AVANCE_SEGUNDOS):
+        return "atascado"
+    return ""
+
+
+def resultado_para_archivo(resultado):
+    """Resultado de descarga con rutas como texto, para JSON."""
+    return {
+        "estado": resultado.get("estado", ""),
+        "total": resultado.get("total", 0),
+        "pendientes_antes": resultado.get("pendientes_antes", 0),
+        "a_descargar": resultado.get("a_descargar", 0),
+        "parcial": bool(resultado.get("parcial")),
+        "cancelado": bool(resultado.get("cancelado")),
+        "faltan": [str(p) for p in resultado.get("faltan", [])],
+        "errores": [[str(p), str(e)]
+                    for p, e in resultado.get("errores", [])],
+    }
+
+
+def resultado_desde_archivo(datos):
+    """Inverso de resultado_para_archivo, con rutas Path."""
+    datos = datos if isinstance(datos, dict) else {}
+    return {
+        "estado": datos.get("estado", ""),
+        "total": datos.get("total", 0),
+        "pendientes_antes": datos.get("pendientes_antes", 0),
+        "a_descargar": datos.get("a_descargar", 0),
+        "parcial": bool(datos.get("parcial")),
+        "cancelado": bool(datos.get("cancelado")),
+        "faltan": [Path(p) for p in datos.get("faltan", [])],
+        "errores": [(Path(p), e) for p, e in datos.get("errores", [])],
+    }
+
+
+def comando_hijo_descarga(origen, excluir, protocolo,
+                          simular_atasco=False):
+    """Comando para lanzar este mismo programa como hijo de descarga.
+
+    En el .exe se relanza el propio .exe; con el .py, el mismo
+    Python con este archivo. Así no hace falta ningún programa
+    aparte instalado.
+    """
+    if getattr(sys, "frozen", False):
+        comando = [sys.executable]
+    else:
+        comando = [sys.executable,
+                   str(Path(__file__).resolve())]
+    comando += ["--descargar-hijo", str(origen)]
+    for e in excluir or []:
+        if e:
+            comando += ["--excluir", str(e)]
+    comando += ["--protocolo", str(protocolo)]
+    if simular_atasco:
+        comando += ["--simular-atasco"]
+    return comando
+
+
+def lanzar_hijo_descarga(origen, excluir, protocolo,
+                         simular_atasco=False):
+    """Lanza el hijo de descarga y devuelve el proceso, sin esperar."""
+    Path(protocolo).mkdir(parents=True, exist_ok=True)
+    kwargs = {}
+    if os.name == "nt":
+        # Sin ventana de consola nueva en Windows.
+        kwargs["creationflags"] = getattr(
+            subprocess, "CREATE_NO_WINDOW", 0)
+    return subprocess.Popen(
+        comando_hijo_descarga(origen, excluir, protocolo,
+                              simular_atasco=simular_atasco),
+        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL, **kwargs)
+
+
+def parar_hijo(proc):
+    """Para el hijo al instante, sin esperar a que responda iCloud.
+
+    Nunca bloquea: termina el proceso y un hilo daemon lo recoge.
+    Si ya había terminado, no hace nada.
+    """
+    if proc is None:
+        return
+    try:
+        if proc.poll() is not None:
+            return
+    except Exception:
+        return
+    try:
+        proc.terminate()
+    except Exception:
+        try:
+            proc.kill()
+        except Exception:
+            pass
+
+    def recoger():
+        try:
+            proc.wait(timeout=5)
+        except Exception:
+            try:
+                proc.kill()
+            except Exception:
+                pass
+    threading.Thread(target=recoger, daemon=True).start()
+
+
+def hijo_descargar(origen, excluir, protocolo, simular_atasco=False):
+    """Proceso hijo: escanea, pregunta, marca y espera a iCloud.
+
+    Habla por archivos en `protocolo`: añade eventos JSON a
+    eventos.jsonl y espera la respuesta de la ventana en
+    respuesta.txt («todo», «parte», «seguir» o «cancelar»). Si la
+    ventana lo para, muere sin más: no toca ni borra nada.
+    """
+    protocolo = Path(protocolo)
+    protocolo.mkdir(parents=True, exist_ok=True)
+    ultimo_emitido = [0.0]
+
+    def emitir(evento, forzar=True):
+        ahora = time.monotonic()
+        if not forzar and ahora - ultimo_emitido[0] < 1:
+            return
+        ultimo_emitido[0] = ahora
+        try:
+            with (protocolo / "eventos.jsonl").open(
+                    "a", encoding="utf-8") as f:
+                f.write(json.dumps(evento, ensure_ascii=False) + "\n")
+                f.flush()
+        except Exception:
+            pass
+
+    def latido():
+        emitir({"tipo": "trabajando"}, forzar=False)
+
+    try:
+        emitir({"tipo": "mirando", "cuantas": 0})
+        if simular_atasco:
+            # Solo para pruebas: iCloud que nunca responde.
+            while True:
+                time.sleep(3600)
+        carpetas, archivos = listar_para_descargar(
+            origen, exclude=excluir,
+            progress=lambda n: emitir(
+                {"tipo": "mirando", "cuantas": n}, forzar=False))
+        pendientes = [(p, s) for p, s, sin in archivos if sin]
+        if not pendientes:
+            emitir({"tipo": "resultado", "resultado":
+                    resultado_para_archivo({
+                        "estado": "ya_descargadas", "faltan": [],
+                        "errores": [], "pendientes_antes": 0,
+                        "total": len(archivos)})})
+            return 0
+        necesario = sum(s for _p, s in pendientes)
+        emitir({"tipo": "pendientes",
+                "pendientes": len(pendientes), "bytes": necesario,
+                "libre": free_space(origen),
+                "faltan": [str(p) for p, _s in pendientes]})
+        respuesta = ""
+        limite_espera = time.monotonic() + 1800
+        while time.monotonic() < limite_espera:
+            try:
+                respuesta = (protocolo / "respuesta.txt").read_text(
+                    encoding="utf-8").strip()
+            except Exception:
+                respuesta = ""
+            if respuesta:
+                break
+            time.sleep(0.2)
+        if respuesta not in ("todo", "parte"):
+            emitir({"tipo": "resultado", "resultado":
+                    resultado_para_archivo({
+                        "estado": "cancelado",
+                        "faltan": [p for p, _s in pendientes],
+                        "errores": [],
+                        "pendientes_antes": len(pendientes),
+                        "total": len(archivos)})})
+            return 0
+        limite = None
+        if respuesta == "parte":
+            libre = free_space(origen) or 0
+            limite = max(0, libre - 500 * 1024 * 1024)
+        resultado = descargar_por_mi(
+            origen, exclude=excluir, limite_bytes=limite,
+            listado=(carpetas, archivos), latido=latido,
+            progress=lambda quedan, total: emitir(
+                {"tipo": "progreso", "quedan": quedan,
+                 "total": total}))
+        emitir({"tipo": "resultado",
+                "resultado": resultado_para_archivo(resultado)})
+        return 0
+    except Exception as e:
+        emitir({"tipo": "resultado", "resultado":
+                resultado_para_archivo({
+                    "estado": "no_se_pudo_marcar", "faltan": [],
+                    "pendientes_antes": 0,
+                    "errores": [(Path(origen),
+                                 f"{type(e).__name__}: {e}")]})})
+        return 0
+
+
+# --- Paso 1/2 en proceso hijo matable (v1.4.1) --------------------
+# Copiar forzando la descarga sí funciona (comprobado por Javier:
+# pasando de «Descárgalas por mí» y copiando, iCloud baja los
+# archivos al leerlos), así que esa vía se mantiene y se refuerza:
+# revisar y copiar va en un hijo aparte, con progreso por archivo
+# y por trozos. Si un archivo se atasca descargando, la ventana lo
+# salta tras una espera razonable y relanza el hijo con el resto
+# (lo ya copiado se salta solo); cancelar y la X responden al
+# instante porque matar al hijo no espera a iCloud.
+SIN_RESPUESTA_PASO_SEGUNDOS = 120
+
+
+def comando_hijo_paso(paso, origen, destino, protocolo,
+                      simular_atasco=False):
+    if getattr(sys, "frozen", False):
+        comando = [sys.executable]
+    else:
+        comando = [sys.executable, str(Path(__file__).resolve())]
+    comando += ["--paso-hijo", str(paso), str(origen), str(destino),
+                "--protocolo", str(protocolo)]
+    if simular_atasco:
+        comando += ["--simular-atasco"]
+    return comando
+
+
+def lanzar_hijo_paso(paso, origen, destino, protocolo, saltar=(),
+                     simular_atasco=False):
+    """Lanza el hijo del Paso 1/2 sin esperar. `saltar`: rutas que
+    ya se atascaron en un intento anterior y no se reintentan."""
+    protocolo = Path(protocolo)
+    protocolo.mkdir(parents=True, exist_ok=True)
+    try:
+        (protocolo / "saltar.json").write_text(
+            json.dumps([str(p) for p in saltar], ensure_ascii=False),
+            encoding="utf-8")
+    except Exception:
+        pass
+    kwargs = {}
+    if os.name == "nt":
+        kwargs["creationflags"] = getattr(
+            subprocess, "CREATE_NO_WINDOW", 0)
+    return subprocess.Popen(
+        comando_hijo_paso(paso, origen, destino, protocolo,
+                          simular_atasco=simular_atasco),
+        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL, **kwargs)
+
+
+def hijo_paso(paso, origen, destino, protocolo, simular_atasco=False):
+    """Proceso hijo del Paso 1/2. Mismo protocolo por archivos que
+    el de descarga: eventos.jsonl y respuesta.txt («forzar»,
+    «solo» o «cancelar»)."""
+    protocolo = Path(protocolo)
+    protocolo.mkdir(parents=True, exist_ok=True)
+    ultimo_emitido = [0.0]
+
+    def emitir(evento, forzar=True):
+        ahora = time.monotonic()
+        if not forzar and ahora - ultimo_emitido[0] < 1:
+            return
+        ultimo_emitido[0] = ahora
+        try:
+            with (protocolo / "eventos.jsonl").open(
+                    "a", encoding="utf-8") as f:
+                f.write(json.dumps(evento, ensure_ascii=False) + "\n")
+                f.flush()
+        except Exception:
+            pass
+
+    def aviso(titulo, texto):
+        emitir({"tipo": "aviso", "titulo": titulo, "texto": texto})
+        return 0
+
+    try:
+        aviso_validar = validar(origen, destino)
+        if aviso_validar:
+            return aviso("Antes de empezar", aviso_validar)
+        if paso == 2 and not Path(destino).is_dir():
+            return aviso(
+                "Primero el Paso 1",
+                "La carpeta de destino todavía no existe.\n\n"
+                "Haz primero el Paso 1 para guardar las fotos "
+                "ordenadas y después el Paso 2.")
+        try:
+            saltar = set(json.loads(
+                (protocolo / "saltar.json").read_text(
+                    encoding="utf-8")))
+        except Exception:
+            saltar = set()
+        emitir({"tipo": "revisando", "cuantas": 0})
+        if paso == 1:
+            items, excluded, _ = scan(
+                origen, exclude=[destino],
+                progress=lambda n: emitir(
+                    {"tipo": "revisando", "cuantas": n},
+                    forzar=False))
+            dest_root = Path(destino)
+        else:
+            convertidas = Path(destino) / CARPETA_CONVERTIDAS
+            items, excluded, _ = scan(
+                destino, exclude=[convertidas],
+                progress=lambda n: emitir(
+                    {"tipo": "revisando", "cuantas": n},
+                    forzar=False))
+            dest_root = convertidas
+        if saltar:
+            quedan = []
+            for it in items:
+                if str(it.path) in saltar:
+                    excluded.append(
+                        (it.path, "se atascó al copiar/descargar, "
+                                  "saltada tras la espera"))
+                else:
+                    quedan.append(it)
+            items = quedan
+        if not items:
+            if paso == 1:
+                return aviso(
+                    "Nada que hacer",
+                    "No hay fotos ni vídeos en la carpeta de "
+                    "iCloud elegida.\n\nElige otra carpeta con el "
+                    "botón 1 y vuelve a intentarlo.")
+            return aviso(
+                "Nada que hacer",
+                "No hay fotos ordenadas en el destino.\n\nHaz "
+                "primero el Paso 1 y después el Paso 2.")
+        ya, saltados = separar_sin_descargar(items)
+        resumen = resumen_previo(paso, items, excluded, dest_root)
+        if paso == 1 and aviso_destino_dentro(origen, destino):
+            resumen += ("\n\nOjo: el destino está dentro de la "
+                        "carpeta de iCloud. Vale, pero si puedes, "
+                        "mejor en un disco externo.")
+        resumen_solo = ""
+        if saltados:
+            resumen_solo = resumen_previo(
+                paso, ya, excluded + saltados, dest_root)
+            resumen_solo += (
+                f"\n\nSe saltarán {len(saltados)} sin descargar, "
+                "que quedarán en la lista final. Cuando estén "
+                "bajadas, repite el Paso 1 y se copiarán solo esas.")
+        emitir({"tipo": "previo", "total": len(items),
+                "sin_descargar": len(saltados),
+                "ya_descargadas": len(ya),
+                "necesario": total_size(items),
+                "necesario_descargadas": total_size(ya),
+                "libre": free_space(dest_root),
+                "resumen": resumen, "resumen_solo": resumen_solo,
+                "aviso": aviso_sin_descargar(items) if paso == 1
+                else ""})
+        respuesta = ""
+        limite_espera = time.monotonic() + 1800
+        while time.monotonic() < limite_espera:
+            try:
+                respuesta = (protocolo / "respuesta.txt").read_text(
+                    encoding="utf-8").strip()
+            except Exception:
+                respuesta = ""
+            if respuesta:
+                break
+            time.sleep(0.2)
+        if respuesta not in ("forzar", "solo"):
+            emitir({"tipo": "resultado", "estado": "cancelado",
+                    "done": {}, "errores": [],
+                    "excluidos": [[str(p), e] for p, e in excluded]})
+            return 0
+        if respuesta == "solo" and saltados:
+            items, excluded = ya, excluded + saltados
+            if not items:
+                return aviso(
+                    "Todas sin descargar",
+                    "Todas las fotos y vídeos están solo en "
+                    "iCloud, sin descargar en este ordenador, así "
+                    "que no hay ninguna que copiar todavía.\n\n"
+                    "Pulsa el Paso 1 otra vez y elige «Copiar "
+                    "forzando la descarga» o «Descargarlas por mí».")
+        def detalle(i, total, ruta, tmp, done, errores):
+            emitir({"tipo": "progreso", "i": i, "total": total,
+                    "nombre": Path(ruta).name, "ruta": str(ruta),
+                    "tmp": str(tmp), "done": done,
+                    "errores": [[str(p), e] for p, e in errores]})
+            if simular_atasco:
+                # Solo para pruebas: archivo que nunca responde.
+                while True:
+                    time.sleep(3600)
+
+        done, errores = procesar(
+            items, dest_root, convertir=(paso == 2),
+            progress=lambda i, total, nombre: emitir(
+                {"tipo": "progreso", "i": i, "total": total,
+                 "nombre": nombre}, forzar=False),
+            latido=lambda: emitir({"tipo": "trabajando"},
+                                  forzar=False),
+            progress_detalle=detalle)
+        emitir({"tipo": "resultado", "estado": "terminado",
+                "done": done,
+                "errores": [[str(p), e] for p, e in errores],
+                "excluidos": [[str(p), e] for p, e in excluded]})
+        return 0
+    except Exception as e:
+        return aviso(
+            "Algo falló",
+            f"El paso {paso} se paró por un error:\n{e}\n\nLo ya "
+            "copiado se queda como está y los originales no se han "
+            "tocado. Puedes volver a pulsar el mismo paso: lo que "
+            "ya esté hecho se salta.")
 
 
 def config_path():
@@ -751,13 +1235,14 @@ class Item:
         return self.path.name
 
 
-def scan(origin, exclude=()):
+def scan(origin, exclude=(), progress=None):
     """Lista de fotos/vídeos del origen, con sus subcarpetas.
 
     No entra en las carpetas de `exclude` (el destino si está dentro
     del origen, y la carpeta «Convertidas JPG» en el paso 2), para no
     reprocesar lo ya organizado. Los enlaces no se siguen: se listan
     como excluidos. Devuelve (items, excluidos, ignorados).
+    `progress(cuántos)` avisa según avanza la revisión.
     """
     origin = Path(origin)
     excluded_paths = set()
@@ -792,10 +1277,20 @@ def scan(origin, exclude=()):
                 # un marcador forzaría a Windows/iCloud a bajarlo.
                 it.sin_descargar = cloud_placeholder(p)
                 items.append(it)
+                if progress:
+                    try:
+                        progress(len(items))
+                    except Exception:
+                        pass
             else:
                 ignored += 1
     cache = {}
-    for it in items:
+    for n, it in enumerate(items, 1):
+        if progress:
+            try:
+                progress(len(items) + n)
+            except Exception:
+                pass
         if it.sin_descargar:
             # No abrirlo: fecha solo por el nombre, o «Sin fecha».
             it.date = filename_date(it.path.name)
@@ -833,6 +1328,20 @@ def items_sin_descargar(items):
     return [i for i in items if getattr(i, "sin_descargar", False)]
 
 
+def separar_sin_descargar(items):
+    """(ya_descargados, saltados) para copiar solo lo que ya está.
+
+    Saltados va como excluidos (ruta, motivo) para que salgan en
+    la lista final con su conteo, sin abrirlos ni forzar a
+    Windows/iCloud a bajarlos al copiar, que es donde se atasca.
+    """
+    ya = [i for i in items if not getattr(i, "sin_descargar", False)]
+    saltados = [(i.path, "sin descargar en este ordenador, saltada; "
+                         "descárgala y repite el Paso 1")
+                for i in items_sin_descargar(items)]
+    return ya, saltados
+
+
 def aviso_sin_descargar(items, max_ejemplos=5):
     """Texto en lenguaje llano si hay archivos solo en la nube, o ''."""
     pendientes = items_sin_descargar(items)
@@ -844,18 +1353,22 @@ def aviso_sin_descargar(items, max_ejemplos=5):
         f"parecen estar solo en iCloud, sin descargar en este "
         f"ordenador ({size_text(size)}).",
         "",
-        "Si sigues así, Windows/iCloud intentará descargarlos al "
-        "copiarlos: puede tardar mucho y alguno puede fallar. Los "
-        "que fallen se saltarán y quedarán en la lista final; el "
-        "resto seguirá.",
+        "Puedes copiar forzando la descarga: al leer cada archivo "
+        "para copiarlo, Windows/iCloud lo baja en ese momento. "
+        "Puede tardar según tu conexión; el que se atasque se "
+        "salta tras una espera y queda en la lista final, y "
+        "cancelar responde siempre. O copiar solo las que ya "
+        "están descargadas y saltar estas para repetir el Paso 1 "
+        "cuando estén bajadas.",
         "",
         "Lo fácil: pulsa «Descargarlas por mí» y el programa marca "
         "«Mantener siempre en este dispositivo» por ti y espera a "
         "que iCloud descargue. Es opcional: si se atasca o no "
-        "funciona, puedes seguir con las ya descargadas. También "
-        "puedes hacerlo a mano abriendo la carpeta de iCloud, "
-        "seleccionando las fotos y vídeos, clic derecho y "
-        "«Mantener siempre en este dispositivo» o «Descargar ahora».",
+        "funciona, puedes seguir con las ya descargadas al "
+        "instante. En algunos Windows también sale a mano con "
+        "clic derecho, «Mantener siempre en este dispositivo» o "
+        "«Descargar ahora», pero en otros no sale esa opción: no "
+        "es que lo hagas mal.",
         "",
         "Ejemplos sin descargar:",
     ]
@@ -948,7 +1461,29 @@ def convert_heic(src, out, date):
         im.save(out, "JPEG", **kwargs)
 
 
-def procesar(items, dest_root, convertir, progress=None):
+def copiar_por_trozos(src, tmp, latido=None):
+    """Copia leyendo por trozos, con latido según avanza.
+
+    Leer un archivo sin descargar fuerza a Windows/iCloud a
+    bajarlo al copiar, que es la vía que sí funciona cuando
+    «Descargarlas por mí» se atasca. Por trozos se sabe si la
+    copia avanza o se ha quedado pillada en ese archivo.
+    """
+    with Path(src).open("rb") as entrada, Path(tmp).open("wb") as salida:
+        while True:
+            trozo = entrada.read(1024 * 1024)
+            if not trozo:
+                break
+            salida.write(trozo)
+            if latido:
+                try:
+                    latido()
+                except Exception:
+                    pass
+
+
+def procesar(items, dest_root, convertir, progress=None, latido=None,
+             progress_detalle=None):
     """Copia (paso 1) o convierte+copia (paso 2) los items a dest_root
     ordenados por año/mes. Nunca sobrescribe y nunca borra originales.
     Si el archivo ya estaba de una vez anterior, lo salta y lo cuenta.
@@ -1001,10 +1536,16 @@ def procesar(items, dest_root, convertir, progress=None):
                 continue
             out = unique_path(folder, name, used)
             tmp = out.with_name(out.name + ".tmp")
+            if progress_detalle:
+                try:
+                    progress_detalle(idx, len(items), it.path, tmp,
+                                     dict(done), list(errors))
+                except Exception:
+                    pass
             if es_conversion:
                 convert_heic(it.path, tmp, it.date)
             else:
-                shutil.copyfile(it.path, tmp)
+                copiar_por_trozos(it.path, tmp, latido=latido)
             os.replace(tmp, out)
             tmp = None
             if it.date:
@@ -1131,13 +1672,13 @@ def validar(origen, destino):
         return ("Falta la carpeta de origen.\n\n"
                 "Pulsa «1. Elegir carpeta de iCloud» y elige la carpeta "
                 "donde están las fotos.")
-    if not Path(origen).is_dir():
-        return (f"La carpeta de origen no existe:\n{origen}\n\n"
-                "Elige otra carpeta con el botón 1.")
     if not destino:
         return ("Falta la carpeta de destino.\n\n"
                 "Pulsa «2. Elegir carpeta de destino» y elige, por "
                 "ejemplo, una carpeta en un disco externo.")
+    if not Path(origen).is_dir():
+        return (f"La carpeta de origen no existe:\n{origen}\n\n"
+                "Elige otra carpeta con el botón 1.")
     o, d = Path(origen).resolve(), Path(destino).resolve()
     if o == d:
         return ("El destino es la misma carpeta que el origen.\n\n"
@@ -1176,7 +1717,17 @@ def main():
     origen_var, destino_var = tk.StringVar(), tk.StringVar()
     state = {"errors": [], "running": False, "descargando": False,
              "cancelar_descarga": None, "seguir_tras_descarga": False,
-             "parar_descarga": None}
+             "parar_descarga": None, "hijo_descarga": None,
+             "descarga_id": 0, "hijo_paso": None, "paso_id": 0}
+
+    def cerrar_programa():
+        # La X cierra siempre al instante, aunque iCloud no
+        # responda: se paran los hijos sin esperarlos.
+        parar_hijo(state.get("hijo_descarga"))
+        parar_hijo(state.get("hijo_paso"))
+        root.destroy()
+
+    root.protocol("WM_DELETE_WINDOW", cerrar_programa)
     # NADA de tocar carpetas antes de enseñar la ventana. La v1.0
     # abría y la v1.1 dejó de abrir en un Windows real: lo único
     # nuevo al arrancar era cargar las carpetas recordadas y probar
@@ -1253,6 +1804,9 @@ def main():
     cancelar_espera_btn = ttk.Button(
         btns, text="Cancelar espera", state="disabled")
     cancelar_espera_btn.pack(side="left")
+    cancelar_paso_btn = ttk.Button(
+        btns, text="Cancelar", state="disabled")
+    cancelar_paso_btn.pack(side="left", padx=6)
 
     def say(txt):
         log.insert("end", txt + "\n")
@@ -1293,7 +1847,9 @@ def main():
         threading.Thread(target=trabajar, daemon=True).start()
 
     def abrir_carpeta(ruta, titulo):
-        if ruta and Path(ruta).exists():
+        # Sin probar exists(): en una carpeta de iCloud esa
+        # comprobación puede atascarse y congelar la ventana.
+        if ruta:
             try:
                 os.startfile(ruta)  # Windows
                 return True
@@ -1460,27 +2016,34 @@ def main():
             return False
 
         def continuar_2():
-            if state["descargando"]:
+            if not carpeta_valida():
                 return
-            if carpeta_valida():
-                cerrar(True)
+            if state["descargando"]:
+                # Continuar al instante aunque iCloud no responda:
+                # se para el proceso hijo sin esperarlo y se entra.
+                parar = state.get("parar_descarga")
+                if parar:
+                    parar(True)
+                    return
+            cerrar(True)
 
         def salir_2():
             if state["descargando"]:
-                # Salir siempre: se cancela la espera y, al parar,
-                # se sale del programa sin tocar nada.
+                # Salir al instante, también con la X: se para el
+                # proceso hijo sin esperarlo y se sale. En la v1.4
+                # esto esperaba al hilo atascado y no cerraba.
                 salir_pendiente["si"] = True
-                progreso.configure(
-                    text="Cancelando la espera para salir…")
                 parar = state.get("parar_descarga")
                 if parar:
                     parar(False)
-                return
+                    return
             cerrar(False)
 
         def al_progresar(quedan, total):
             if quedan is None:
                 progreso.configure(text="Parando la espera…")
+            elif total is None:
+                progreso.configure(text=quedan)
             else:
                 progreso.configure(text=(
                     f"Descargando tus fotos, quedan {quedan} de "
@@ -1508,13 +2071,15 @@ def main():
             if not carpeta_valida():
                 return
             progreso.configure(
-                text="Mirando qué falta por descargar…")
+                text="Mirando qué falta por descargar… "
+                     "Puedes seguir o salir cuando quieras.")
             if iniciar_descarga(al_terminar=al_terminar_descarga,
                                 al_progresar=al_progresar):
                 seguir_btn.configure(state="normal")
                 cancelar_btn.configure(state="normal")
                 descargar_2_btn.configure(state="disabled")
-                continuar_btn.configure(state="disabled")
+                # Continuar y salir siguen activos durante la
+                # descarga: nunca esperan a iCloud.
                 elegir_btn.configure(state="disabled")
             else:
                 progreso.configure(text="")
@@ -1559,7 +2124,7 @@ def main():
 
     def abrir_destino():
         d = destino_var.get().strip()
-        if d and Path(d).exists():
+        if d:
             try:
                 os.startfile(d)  # Windows
             except Exception as e:
@@ -1629,55 +2194,81 @@ def main():
                          al_progresar=None):
         """«Descargarlas por mí»: opcional, con salidas siempre.
 
-        Marca «Mantener siempre en este dispositivo» y espera
-        mirando cuántas quedan. «Seguir con las que ya están» y
-        «Cancelar espera» están activos durante toda la espera; si
-        se atasca o no funciona, el Paso 1 sigue pudiendo hacerse.
+        Escanear, marcar y esperar a iCloud va en un proceso hijo
+        aparte que se puede parar al instante. «Seguir con las que
+        ya están», «Cancelar espera», continuar, salir y la X
+        nunca esperan a ese hijo ni a iCloud: en la v1.4 esperaban
+        a un hilo atascado y la ventana quedaba pillada. Si iCloud
+        deja de responder, el intento se abandona solo
+        (descarga_atascada) y se puede seguir con lo ya descargado.
         Desde el asistente, `al_terminar(resultado, seguir)` decide
         si se va a la ventana principal o se queda en el asistente,
-        y `al_progresar(quedan, total)` enseña el progreso allí.
+        y `al_progresar(quedan, total)` enseña el progreso allí
+        (con total None, quedan es un texto ya hecho).
         Devuelve True si la descarga ha arrancado.
         """
         if state["running"] or state["descargando"]:
             return False
         origen = origen_var.get().strip()
         destino = destino_var.get().strip()
-        if not origen or not Path(origen).is_dir():
+        if not origen:
             messagebox.showwarning(
                 "Antes de empezar",
                 "Falta la carpeta de iCloud.\n\n"
-                "Pulsa «1. Elegir carpeta de iCloud» y elige la "
-                "carpeta donde están las fotos. Después, si quieres, "
-                "pulsa «Descargarlas por mí».")
+                "Elige la carpeta donde están las fotos. Después, "
+                "si quieres, pulsa «Descargarlas por mí».")
             return False
+        # Nada de probar la carpeta aquí (is_dir/resolve): esa
+        # comprobación puede atascarse en iCloud y congelar la
+        # ventana. Si la carpeta no vale, lo cuenta el hijo.
         guardar_ultimas_carpetas(origen, destino)
         set_running(True)
         state["descargando"] = True
         state["seguir_tras_descarga"] = False
-        cancelar = threading.Event()
-        state["cancelar_descarga"] = cancelar
+        state["descarga_id"] = state.get("descarga_id", 0) + 1
+        mi_id = state["descarga_id"]
+        protocolo = Path(tempfile.mkdtemp(prefix="sacar_fotos_"))
+        try:
+            proc = lanzar_hijo_descarga(
+                origen, [destino] if destino else [], protocolo)
+        except Exception as e:
+            state["descargando"] = False
+            set_running(False)
+            messagebox.showwarning(
+                "Descargarlas por mí",
+                "No se ha podido arrancar la descarga en este "
+                f"ordenador:\n{e}\n\nNo se ha tocado nada. Puedes "
+                "seguir con las ya descargadas en el Paso 1.")
+            return False
+        state["hijo_descarga"] = proc
         bar.configure(value=0)
-        status.configure(text="Mirando qué falta por descargar…")
+        status.configure(
+            text="Mirando qué falta por descargar… Puedes seguir "
+                 "con las que ya están o cancelar cuando quieras.")
+        if al_progresar:
+            al_progresar(
+                "Mirando qué falta por descargar… Puedes seguir "
+                "con las que ya están, continuar o salir cuando "
+                "quieras.", None)
+        sesion = {
+            "offset": 0, "fase": "mirando",
+            "ultimo_evento": time.monotonic(),
+            "ultimo_avance": time.monotonic(),
+            "ultimo_quedan": None, "faltan": [],
+            "pendientes": 0, "terminada": False,
+        }
 
-        def parar(seguir):
-            state["seguir_tras_descarga"] = seguir
-            if al_progresar:
-                try:
-                    al_progresar(None, None)
-                except Exception:
-                    pass
-            cancelar.set()
-            status.configure(text=(
-                "Vale, paro la espera y sigo con las que ya están…"
-                if seguir else "Cancelando la espera…"))
-
-        state["parar_descarga"] = parar
-        seguir_descarga_btn.configure(
-            state="normal", command=lambda: parar(True))
-        cancelar_espera_btn.configure(
-            state="normal", command=lambda: parar(False))
+        def viva():
+            return (not sesion["terminada"]
+                    and state.get("descarga_id") == mi_id)
 
         def terminar(resultado):
+            if not viva():
+                return
+            sesion["terminada"] = True
+            parar_hijo(proc)
+            if state.get("hijo_descarga") is proc:
+                state["hijo_descarga"] = None
             state["descargando"] = False
             state["cancelar_descarga"] = None
             state["parar_descarga"] = None
@@ -1694,6 +2285,7 @@ def main():
             say("")
             status.configure(text="Descarga terminada." if not faltan
                              else "Quedan fotos por descargar.")
+            shutil.rmtree(protocolo, ignore_errors=True)
             if al_terminar is not None:
                 al_terminar(resultado,
                             bool(state["seguir_tras_descarga"]))
@@ -1703,187 +2295,299 @@ def main():
                         "ya_descargadas")):
                 # Venía del aviso del Paso 1 y la descarga acabó, o
                 # ha pedido seguir con las que ya están: se vuelve a
-                # revisar y copiar. Cancelar la espera no sigue solo.
+                # revisar y copiar solo lo ya descargado. Cancelar
+                # la espera no sigue solo.
                 ejecutar(1)
 
-        def trabajar():
+        def parar(seguir):
+            """Seguir/cancelar/salir al instante, sin esperar al hijo."""
+            if not viva():
+                return
+            state["seguir_tras_descarga"] = seguir
+            parar_hijo(proc)
+            terminar({
+                "estado": "cancelado",
+                "faltan": [Path(p) for p in sesion["faltan"]],
+                "errores": [],
+                "pendientes_antes": sesion["pendientes"]})
+
+        state["parar_descarga"] = parar
+        seguir_descarga_btn.configure(
+            state="normal", command=lambda: parar(True))
+        cancelar_espera_btn.configure(
+            state="normal", command=lambda: parar(False))
+
+        def responder(texto):
             try:
-                _carpetas, archivos = listar_para_descargar(
-                    origen, exclude=[destino] if destino else [])
-                pendientes = [(p, s) for p, s, sin in archivos if sin]
-                if not pendientes:
-                    root.after(0, lambda: terminar({
-                        "estado": "ya_descargadas", "faltan": [],
-                        "errores": [], "pendientes_antes": 0}))
+                (protocolo / "respuesta.txt").write_text(
+                    texto, encoding="utf-8")
+            except Exception:
+                pass
+            sesion["fase"] = "marcando"
+            sesion["ultimo_evento"] = time.monotonic()
+            sesion["ultimo_avance"] = time.monotonic()
+
+        def preguntar_pendientes(evento):
+            """Diálogo de confirmación/espacio y respuesta al hijo."""
+            pendientes = evento.get("pendientes", 0)
+            necesario = evento.get("bytes", 0)
+            libre = evento.get("libre")
+            sesion["pendientes"] = pendientes
+            sesion["faltan"] = evento.get("faltan", [])
+            sesion["fase"] = "esperando_respuesta"
+            if libre is not None and libre < necesario:
+                opcion = preguntar_espacio_descarga(
+                    necesario, libre, pendientes)
+                if not viva():
                     return
-                necesario = sum(s for _p, s in pendientes)
-                libre = free_space(origen)
-                limite = None
-                if libre is not None and libre < necesario:
-                    opcion_caja = {}
+                if opcion == "seguir":
+                    state["seguir_tras_descarga"] = True
+                    responder("seguir")
+                elif opcion == "parte":
+                    responder("parte")
+                else:
+                    responder("cancelar")
+                return
+            confirmado = messagebox.askokcancel(
+                "Descargarlas por mí (opcional)",
+                f"Se van a marcar «Mantener siempre en este "
+                f"dispositivo» {pendientes} fotos o vídeos sin "
+                f"descargar ({size_text(necesario)}) y se esperará "
+                "a que iCloud los baje a este ordenador.\n\n"
+                "Puede tardar según tu conexión. No cierres "
+                "iCloud. Si se atasca, pulsa «Seguir con las que "
+                "ya están» o «Cancelar espera»: responden al "
+                "instante, no se borra nada y el Paso 1 sigue "
+                "pudiendo hacerse.\n\n¿Seguimos?")
+            if not viva():
+                return
+            responder("todo" if confirmado else "cancelar")
 
-                    def preguntar():
-                        opcion_caja["opcion"] = (
-                            preguntar_espacio_descarga(
-                                necesario, libre, len(pendientes)))
-                    # Preguntar en el hilo de la ventana y esperar.
-                    hecho = threading.Event()
-                    root.after(0, lambda: (preguntar(), hecho.set()))
-                    hecho.wait()
-                    opcion = opcion_caja.get("opcion", "cancelar")
-                    if opcion == "seguir":
-                        # Salida pedida: seguir con las ya descargadas.
-                        state["seguir_tras_descarga"] = True
-                        root.after(0, lambda: terminar({
-                            "estado": "cancelado",
-                            "faltan": [p for p, _s in pendientes],
-                            "errores": [],
-                            "pendientes_antes": len(pendientes)}))
+        def pintar_progreso(quedan, total):
+            hechas = total - quedan
+            bar.configure(
+                value=100 * hechas / total if total else 100)
+            status.configure(text=(
+                f"Descargando tus fotos, quedan {quedan} de "
+                f"{total}, no cierres iCloud. Puedes seguir con "
+                "las que ya están o cancelar la espera."))
+            if al_progresar:
+                al_progresar(quedan, total)
+
+        def revisar_eventos():
+            if not viva():
+                return
+            try:
+                datos = (protocolo / "eventos.jsonl").read_bytes()
+            except Exception:
+                datos = b""
+            if len(datos) > sesion["offset"]:
+                trozo = datos[sesion["offset"]:]
+                sesion["offset"] = len(datos)
+                for linea in trozo.decode(
+                        "utf-8", errors="replace").splitlines():
+                    if not viva():
                         return
-                    if opcion != "parte":
-                        root.after(0, lambda: terminar({
-                            "estado": "cancelado",
-                            "faltan": [p for p, _s in pendientes],
-                            "errores": [],
-                            "pendientes_antes": len(pendientes)}))
-                        return
-                    # Dejar un margen para que el disco no quede a cero.
-                    limite = max(0, libre - 500 * 1024 * 1024)
-                txt = (
-                    f"Se van a marcar «Mantener siempre en este "
-                    f"dispositivo» {len(pendientes)} fotos o vídeos "
-                    f"sin descargar ({size_text(necesario)}) y se "
-                    "esperará a que iCloud los baje a este ordenador."
-                    + ("\n\nComo no cabe todo, solo se descargará una "
-                       "parte que quepa." if limite is not None else "")
-                    + "\n\nPuede tardar según tu conexión. No cierres "
-                    "iCloud. Si se atasca, pulsa «Seguir con las que "
-                    "ya están» o «Cancelar espera»: no se borra nada "
-                    "y el Paso 1 sigue pudiendo hacerse.\n\n"
-                    "¿Seguimos?")
-                confirmado = {}
-
-                def confirmar_descarga():
-                    confirmado["ok"] = messagebox.askokcancel(
-                        "Descargarlas por mí (opcional)", txt)
-                hecho2 = threading.Event()
-                root.after(0, lambda: (confirmar_descarga(),
-                                       hecho2.set()))
-                hecho2.wait()
-                if not confirmado.get("ok"):
-                    root.after(0, lambda: terminar({
-                        "estado": "cancelado",
-                        "faltan": [p for p, _s in pendientes],
-                        "errores": [],
-                        "pendientes_antes": len(pendientes)}))
-                    return
-
-                def prog(quedan, total):
-                    hechas = total - quedan
-
-                    def pintar(quedan=quedan, total=total,
-                               hechas=hechas):
-                        bar.configure(
-                            value=100 * hechas / total if total else 100)
+                    try:
+                        evento = json.loads(linea)
+                    except Exception:
+                        continue
+                    sesion["ultimo_evento"] = time.monotonic()
+                    tipo = evento.get("tipo")
+                    if tipo == "mirando":
+                        sesion["fase"] = "mirando"
+                        cuantas = evento.get("cuantas", 0)
                         status.configure(text=(
-                            f"Descargando tus fotos, quedan {quedan} "
-                            f"de {total}, no cierres iCloud. Puedes "
-                            "seguir con las que ya están o cancelar "
-                            "la espera."))
+                            "Mirando qué falta por descargar… "
+                            f"({cuantas} revisadas) Puedes seguir "
+                            "con las que ya están o cancelar."))
                         if al_progresar:
-                            al_progresar(quedan, total)
-                    root.after(0, pintar)
-                resultado = descargar_por_mi(
-                    origen, exclude=[destino] if destino else [],
-                    progress=prog, cancelado=cancelar.is_set,
-                    limite_bytes=limite)
-            except Exception as e:
-                resultado = {"estado": "no_se_pudo_marcar",
-                             "faltan": [], "pendientes_antes": 0,
-                             "errores": [(Path(origen),
-                                          f"{type(e).__name__}: {e}")]}
-            root.after(0, lambda: terminar(resultado))
+                            al_progresar(
+                                "Mirando qué falta por descargar… "
+                                f"({cuantas} revisadas) Puedes "
+                                "seguir, continuar o salir cuando "
+                                "quieras.", None)
+                    elif tipo == "trabajando":
+                        if sesion["fase"] == "marcando":
+                            status.configure(text=(
+                                "Marcando «Mantener siempre en "
+                                "este dispositivo»… Puedes seguir "
+                                "con las que ya están o cancelar."))
+                    elif tipo == "pendientes":
+                        preguntar_pendientes(evento)
+                    elif tipo == "progreso":
+                        sesion["fase"] = "esperando_descarga"
+                        quedan = evento.get("quedan", 0)
+                        if (sesion["ultimo_quedan"] is None
+                                or quedan < sesion["ultimo_quedan"]):
+                            sesion["ultimo_avance"] = time.monotonic()
+                        sesion["ultimo_quedan"] = quedan
+                        pintar_progreso(quedan, evento.get("total", 0))
+                    elif tipo == "resultado":
+                        terminar(resultado_desde_archivo(
+                            evento.get("resultado")))
+                        return
+            if not viva():
+                return
+            atasco = descarga_atascada(
+                time.monotonic(), sesion["ultimo_evento"],
+                sesion["ultimo_avance"], sesion["fase"])
+            if atasco:
+                parar_hijo(proc)
+                terminar({
+                    "estado": atasco,
+                    "faltan": [Path(p) for p in sesion["faltan"]],
+                    "errores": [],
+                    "pendientes_antes": sesion["pendientes"]})
+                return
+            if proc.poll() is not None:
+                # El hijo murió sin dar resultado: se cuenta y se
+                # sigue, nunca se espera a quien no va a volver.
+                terminar({
+                    "estado": "sin_respuesta",
+                    "faltan": [Path(p) for p in sesion["faltan"]],
+                    "errores": [],
+                    "pendientes_antes": sesion["pendientes"]})
+                return
+            try:
+                root.after(200, revisar_eventos)
+            except Exception:
+                pass
 
-        threading.Thread(target=trabajar, daemon=True).start()
+        root.after(200, revisar_eventos)
         return True
 
     descargar_btn.configure(command=lambda: iniciar_descarga(False))
 
     def ejecutar(paso):
+        """Paso 1/2 en proceso hijo matable, sin colgar la ventana.
+
+        Copiar forzando la descarga se mantiene: al leer cada
+        archivo sin descargar para copiarlo, iCloud lo baja en ese
+        momento (comprobado en Windows real). Si un archivo se
+        atasca, tras SIN_RESPUESTA_PASO_SEGUNDOS sin avance se
+        salta, queda en la lista y se sigue con el resto
+        relanzando el hijo; lo ya copiado se salta solo. Cancelar
+        y la X responden al instante.
+        """
         if state["running"]:
             return
         origen = origen_var.get().strip()
         destino = destino_var.get().strip()
-        aviso = validar(origen, destino)
-        if aviso:
-            messagebox.showwarning("Antes de empezar", aviso)
+        # Solo texto vacío se mira aquí: probar carpetas de iCloud
+        # en el hilo de la ventana puede atascarla si iCloud no
+        # responde. Validar, revisar y copiar va en el hijo.
+        if not origen or not destino:
+            messagebox.showwarning(
+                "Antes de empezar",
+                validar(origen, destino) or "Falta una carpeta.")
             return
         guardar_ultimas_carpetas(origen, destino)
-        if paso == 2 and not Path(destino).is_dir():
-            messagebox.showwarning(
-                "Primero el Paso 1",
-                "La carpeta de destino todavía no existe.\n\n"
-                "Haz primero el Paso 1 para guardar las fotos ordenadas "
-                "y después el Paso 2.")
-            return
         set_running(True)
         bar.configure(value=0)
         status.configure(text="Revisando las fotos…")
+        state["paso_id"] = state.get("paso_id", 0) + 1
+        mi_id = state["paso_id"]
+        sesion = {
+            "proc": None, "protocolo": None, "offset": 0,
+            "fase": "revisando", "ultimo_evento": time.monotonic(),
+            "ruta_actual": "", "tmp_actual": "", "done": {},
+            "errores": [], "saltar": [], "atascados": [],
+            "terminada": False, "respuesta": "",
+        }
 
-        def revisar():
-            try:
-                if paso == 1:
-                    items, excluded, _ = scan(origen, exclude=[destino])
-                    dest_root = Path(destino)
-                else:
-                    convertidas = Path(destino) / CARPETA_CONVERTIDAS
-                    items, excluded, _ = scan(destino, exclude=[convertidas])
-                    dest_root = convertidas
-            except Exception as e:
-                root.after(0, lambda e=e: terminar_con_aviso(
-                    "No se pudo revisar",
-                    f"Algo falló al revisar las carpetas:\n{e}\n\n"
-                    "No se ha tocado nada. Revisa que las carpetas "
-                    "existen y vuelve a intentarlo."))
-                return
-            if not items:
-                if paso == 1:
-                    txt = ("No hay fotos ni vídeos en la carpeta de "
-                           "iCloud elegida.\n\nElige otra carpeta con "
-                           "el botón 1 y vuelve a intentarlo.")
-                else:
-                    txt = ("No hay fotos ordenadas en el destino.\n\n"
-                           "Haz primero el Paso 1 y después el Paso 2.")
-                root.after(0, lambda txt=txt: terminar_con_aviso(
-                    "Nada que hacer", txt))
-                return
-            # Espacio: avisar antes, con salida, nunca a mitad.
-            necesario = total_size(items)
-            libre = free_space(dest_root)
-            if libre is not None and libre < necesario:
-                root.after(0, lambda: terminar_con_aviso(
-                    "No cabe en ese disco",
-                    f"Hacen falta unos {size_text(necesario)} y en ese "
-                    f"disco quedan {size_text(libre)} libres.\n\n"
-                    "No se ha tocado nada. Libera espacio o elige otra "
-                    "carpeta de destino con el botón 2."))
-                return
-            txt = resumen_previo(paso, items, excluded, dest_root)
-            if paso == 1 and aviso_destino_dentro(origen, destino):
-                txt += ("\n\nOjo: el destino está dentro de la carpeta "
-                        "de iCloud. Vale, pero si puedes, mejor en un "
-                        "disco externo.")
-            root.after(0, lambda: confirmar(paso, items, excluded,
-                                            dest_root, txt))
+        def viva():
+            return (not sesion["terminada"]
+                    and state.get("paso_id") == mi_id)
 
         def terminar_con_aviso(titulo, txt):
+            if not viva():
+                return
+            sesion["terminada"] = True
+            parar_hijo(sesion["proc"])
+            state["hijo_paso"] = None
+            cancelar_paso_btn.configure(state="disabled")
             set_running(False)
             status.configure(text="")
             messagebox.showwarning(titulo, txt)
 
+        def terminar(estado, done=None, errores=None, excluidos=None):
+            if not viva():
+                return
+            sesion["terminada"] = True
+            parar_hijo(sesion["proc"])
+            state["hijo_paso"] = None
+            cancelar_paso_btn.configure(state="disabled")
+            set_running(False)
+            done = done or sesion["done"] or {
+                "convertidas": 0, "copiadas": 0, "vídeos": 0,
+                "sin fecha": 0, "ya estaban": 0}
+            for clave in ("convertidas", "copiadas", "vídeos",
+                          "sin fecha", "ya estaban"):
+                done.setdefault(clave, 0)
+            errores = (errores if errores is not None
+                       else sesion["errores"]) + sesion["atascados"]
+            excluidos = excluidos or []
+            state["errors"] = errores + excluidos
+            bar.configure(value=100 if estado == "terminado" else 0)
+            open_btn.configure(state="normal")
+            copy_btn.configure(
+                state="normal" if state["errors"] else "disabled")
+            if estado == "cancelado":
+                status.configure(text=f"Paso {paso} cancelado.")
+                say(f"Paso {paso} cancelado sin esperar a iCloud. "
+                    "Lo ya copiado se queda como está, los "
+                    "originales no se han tocado y puedes repetir "
+                    "el paso: lo hecho se salta.")
+            elif estado == "sin_respuesta":
+                status.configure(
+                    text="iCloud no responde revisando.")
+                say("iCloud no responde al revisar la carpeta, "
+                    "así que he parado para no dejarte esperando. "
+                    "No se ha tocado nada. Vuelve a pulsar el "
+                    "paso otro rato.")
+            else:
+                status.configure(text=f"Paso {paso} terminado.")
+            if sesion["atascados"]:
+                say(f"Se saltaron {len(sesion['atascados'])} "
+                    "archivos que se atascaron al copiar/"
+                    "descargar, tras la espera. Quedan en la "
+                    "lista; repite el Paso 1 otro rato y se "
+                    "intentarán solo esos y los que falten.")
+            if estado == "terminado" or done.get("copiadas") or \
+                    done.get("convertidas") or done.get("vídeos") or \
+                    done.get("ya estaban"):
+                say(resumen_final(paso, done, errores, excluidos))
+            say("")
+
+        def cancelar_paso():
+            if not viva():
+                return
+            # Borrar el temporal a medias del destino, si lo hay:
+            # es un archivo nuestro, no un original.
+            if sesion["tmp_actual"]:
+                try:
+                    Path(sesion["tmp_actual"]).unlink(missing_ok=True)
+                except Exception:
+                    pass
+            parar_hijo(sesion["proc"])
+            terminar("cancelado")
+
+        cancelar_paso_btn.configure(
+            state="normal", command=cancelar_paso)
+
+        def responder(texto):
+            sesion["respuesta"] = texto
+            try:
+                (sesion["protocolo"] / "respuesta.txt").write_text(
+                    texto, encoding="utf-8")
+            except Exception:
+                pass
+            sesion["fase"] = "copiando"
+            sesion["ultimo_evento"] = time.monotonic()
+
         def preguntar_sin_descargar(aviso):
-            """Diálogo con salida en un clic. Devuelve 'abrir',
-            'seguir' o 'cancelar'. Cancelar no toca nada."""
+            """Devuelve 'descargar', 'forzar', 'solo' o 'cancelar'."""
             resultado = {"opcion": "cancelar"}
             dlg = tk.Toplevel(root)
             dlg.title("Fotos o vídeos sin descargar")
@@ -1899,16 +2603,16 @@ def main():
                 dlg.destroy()
 
             ttk.Button(
-                fila_btns, text="Descargarlas por mí",
-                command=lambda: elegir("descargar")).pack(
+                fila_btns, text="Copiar forzando la descarga",
+                command=lambda: elegir("forzar")).pack(
                     side="left", ipadx=8, ipady=6)
             ttk.Button(
-                fila_btns, text="Abrir carpeta de iCloud",
-                command=lambda: elegir("abrir")).pack(
+                fila_btns, text="Descargarlas por mí",
+                command=lambda: elegir("descargar")).pack(
                     side="left", padx=8, ipadx=8, ipady=6)
             ttk.Button(
-                fila_btns, text="Seguir igualmente",
-                command=lambda: elegir("seguir")).pack(
+                fila_btns, text="Copiar solo las ya descargadas",
+                command=lambda: elegir("solo")).pack(
                     side="left", padx=8, ipadx=8, ipady=6)
             ttk.Button(
                 fila_btns, text="Cancelar",
@@ -1918,80 +2622,228 @@ def main():
             dlg.wait_window()
             return resultado["opcion"]
 
-        def confirmar(paso, items, excluded, dest_root, txt):
-            if paso == 1:
-                aviso = aviso_sin_descargar(items)
-                if aviso:
-                    opcion = preguntar_sin_descargar(aviso)
-                    if opcion == "descargar":
-                        set_running(False)
-                        say("Vale, las descargo por ti. Es opcional: "
-                            "si se atasca, pulsa «Seguir con las que "
-                            "ya están» o «Cancelar espera».")
-                        iniciar_descarga(despues_paso1=True)
-                        return
-                    if opcion == "abrir":
-                        set_running(False)
-                        abrir_origen()
-                        status.configure(text=(
-                            "Marca «Mantener siempre en este "
-                            "dispositivo», espera a que descargue y "
-                            "vuelve a pulsar el Paso 1."))
-                        say("No se ha copiado nada todavía. En la "
-                            "carpeta de iCloud, selecciona las fotos "
-                            "y vídeos, clic derecho y «Mantener "
-                            "siempre en este dispositivo» o "
-                            "«Descargar ahora». Cuando termine, "
-                            "vuelve a pulsar el Paso 1.")
-                        return
-                    if opcion != "seguir":
-                        set_running(False)
-                        status.configure(
-                            text="Cancelado. No se ha tocado nada.")
-                        return
-            if not messagebox.askokcancel("Esto es lo que va a pasar", txt):
-                set_running(False)
-                status.configure(text="Cancelado. No se ha tocado nada.")
+        def al_previo(evento):
+            sesion["fase"] = "esperando_respuesta"
+            necesario = evento.get("necesario", 0)
+            necesario_ya = evento.get("necesario_descargadas", 0)
+            libre = evento.get("libre")
+            sin = evento.get("sin_descargar", 0)
+            opcion = "forzar"
+            if paso == 1 and sin and evento.get("aviso"):
+                opcion = preguntar_sin_descargar(evento["aviso"])
+                if not viva():
+                    return
+                if opcion == "descargar":
+                    responder("cancelar")
+                    # Esperar a que el hijo de paso muera no hace
+                    # falta: se para y se arranca la descarga.
+                    sesion["terminada"] = True
+                    parar_hijo(sesion["proc"])
+                    state["hijo_paso"] = None
+                    cancelar_paso_btn.configure(state="disabled")
+                    set_running(False)
+                    say("Vale, las descargo por ti. Es opcional: "
+                        "si se atasca, pulsa «Seguir con las que "
+                        "ya están» o «Cancelar espera», o vuelve "
+                        "al Paso 1 y copia forzando la descarga.")
+                    iniciar_descarga(despues_paso1=True)
+                    return
+                if opcion == "cancelar":
+                    responder("cancelar")
+                    return
+                if opcion == "solo" and not evento.get(
+                        "ya_descargadas"):
+                    responder("cancelar")
+                    terminar_con_aviso(
+                        "Todas sin descargar",
+                        "Todas las fotos y vídeos están solo en "
+                        "iCloud, sin descargar en este ordenador, "
+                        "así que no hay ninguna que copiar "
+                        "todavía.\n\nPulsa el Paso 1 otra vez y "
+                        "elige «Copiar forzando la descarga» o "
+                        "«Descargarlas por mí».")
+                    return
+            hace_falta = necesario_ya if opcion == "solo" else necesario
+            if libre is not None and libre < hace_falta:
+                responder("cancelar")
+                terminar_con_aviso(
+                    "No cabe en ese disco",
+                    f"Hacen falta unos {size_text(hace_falta)} y "
+                    f"en ese disco quedan {size_text(libre)} "
+                    "libres.\n\nNo se ha tocado nada. Libera "
+                    "espacio o elige otra carpeta de destino con "
+                    "el botón 2.")
+                return
+            txt = (evento.get("resumen_solo")
+                   if opcion == "solo" and evento.get("resumen_solo")
+                   else evento.get("resumen", ""))
+            if opcion == "forzar" and sin:
+                txt += (f"\n\n{sin} están sin descargar: al "
+                        "copiarlos se forzará su descarga. Puede "
+                        "tardar; el que se atasque se saltará tras "
+                        "la espera y quedará en la lista final.")
+            if not messagebox.askokcancel(
+                    "Esto es lo que va a pasar", txt):
+                responder("cancelar")
                 return
             say(txt)
             say("")
-            threading.Thread(
-                target=trabajar, args=(paso, items, excluded, dest_root),
-                daemon=True).start()
+            responder(opcion)
 
-        def trabajar(paso, items, excluded, dest_root):
-            def prog(i, total, name):
-                root.after(0, lambda i=i, total=total, name=name: (
-                    bar.configure(value=100 * i / total if total else 100),
-                    status.configure(text=f"{i} de {total}: {name}")))
+        def lanzar():
+            protocolo = Path(tempfile.mkdtemp(prefix="sacar_paso_"))
+            sesion["protocolo"] = protocolo
+            sesion["offset"] = 0
+            sesion["fase"] = "revisando"
+            sesion["ultimo_evento"] = time.monotonic()
+            sesion["ruta_actual"] = ""
+            sesion["tmp_actual"] = ""
             try:
-                done, errors = procesar(items, dest_root,
-                                        convertir=(paso == 2),
-                                        progress=prog)
+                proc = lanzar_hijo_paso(
+                    paso, origen, destino, protocolo,
+                    saltar=sesion["saltar"])
             except Exception as e:
-                # Ni un fallo gordo deja callejón: se cuenta y se sigue
-                # pudiendo corregir y reintentar.
-                root.after(0, lambda e=e: terminar_con_aviso(
+                terminar_con_aviso(
                     "Algo falló",
-                    f"El paso {paso} se paró por un error:\n{e}\n\n"
-                    "Lo ya copiado se queda como está y los originales "
-                    "no se han tocado. Puedes volver a pulsar el mismo "
-                    "paso: lo que ya esté hecho se salta."))
+                    f"No se ha podido arrancar el paso {paso} en "
+                    f"este ordenador:\n{e}\n\nNo se ha tocado nada.")
                 return
-            state["errors"] = errors + excluded
+            sesion["proc"] = proc
+            state["hijo_paso"] = proc
+            # Si ya se respondió en un intento anterior (relaunch
+            # tras saltar un atascado), no volver a preguntar.
+            if sesion["respuesta"] in ("forzar", "solo"):
+                try:
+                    (protocolo / "respuesta.txt").write_text(
+                        sesion["respuesta"], encoding="utf-8")
+                except Exception:
+                    pass
+            root.after(200, revisar_eventos)
 
-            def finish():
-                set_running(False)
-                bar.configure(value=100)
-                open_btn.configure(state="normal")
-                copy_btn.configure(
-                    state="normal" if state["errors"] else "disabled")
-                status.configure(text=f"Paso {paso} terminado.")
-                say(resumen_final(paso, done, errors, excluded))
-                say("")
-            root.after(0, finish)
+        def saltar_atascado_y_seguir():
+            ruta = sesion["ruta_actual"]
+            if sesion["tmp_actual"]:
+                try:
+                    Path(sesion["tmp_actual"]).unlink(missing_ok=True)
+                except Exception:
+                    pass
+            parar_hijo(sesion["proc"])
+            if not ruta or len(sesion["saltar"]) >= 50:
+                terminar("sin_respuesta")
+                return
+            sesion["saltar"].append(ruta)
+            sesion["atascados"].append((
+                Path(ruta),
+                "se atascó al copiar/descargar y se saltó tras "
+                f"{SIN_RESPUESTA_PASO_SEGUNDOS} segundos sin "
+                "avance"))
+            say(f"Ese archivo no responde y lo salto para seguir "
+                f"con el resto:\n{ruta}")
+            status.configure(
+                text="Un archivo se atascó; lo salto y sigo…")
+            lanzar()
 
-        threading.Thread(target=revisar, daemon=True).start()
+        def revisar_eventos():
+            if not viva():
+                return
+            proc = sesion["proc"]
+            protocolo = sesion["protocolo"]
+            try:
+                datos = (protocolo / "eventos.jsonl").read_bytes()
+            except Exception:
+                datos = b""
+            if len(datos) > sesion["offset"]:
+                trozo = datos[sesion["offset"]:]
+                sesion["offset"] = len(datos)
+                for linea in trozo.decode(
+                        "utf-8", errors="replace").splitlines():
+                    if not viva():
+                        return
+                    try:
+                        evento = json.loads(linea)
+                    except Exception:
+                        continue
+                    sesion["ultimo_evento"] = time.monotonic()
+                    tipo = evento.get("tipo")
+                    if tipo == "revisando":
+                        sesion["fase"] = "revisando"
+                        status.configure(text=(
+                            "Revisando las fotos… "
+                            f"({evento.get('cuantas', 0)})"))
+                    elif tipo == "previo":
+                        if sesion["respuesta"] in ("forzar", "solo"):
+                            # Relanzado tras saltar un atascado: la
+                            # respuesta ya está escrita, no se
+                            # pregunta otra vez.
+                            sesion["fase"] = "copiando"
+                        else:
+                            al_previo(evento)
+                    elif tipo == "progreso":
+                        sesion["fase"] = "copiando"
+                        if evento.get("ruta"):
+                            sesion["ruta_actual"] = evento["ruta"]
+                        if evento.get("tmp"):
+                            sesion["tmp_actual"] = evento["tmp"]
+                        if evento.get("done"):
+                            sesion["done"] = evento["done"]
+                        if evento.get("errores") is not None:
+                            sesion["errores"] = [
+                                (Path(p), e)
+                                for p, e in evento["errores"]]
+                        total = evento.get("total", 0)
+                        i = evento.get("i", 0)
+                        bar.configure(
+                            value=100 * i / total if total else 100)
+                        status.configure(text=(
+                            f"{i} de {total}: "
+                            f"{evento.get('nombre', '')}"))
+                    elif tipo == "trabajando":
+                        pass
+                    elif tipo == "aviso":
+                        terminar_con_aviso(
+                            evento.get("titulo", "Aviso"),
+                            evento.get("texto", ""))
+                        return
+                    elif tipo == "resultado":
+                        if evento.get("estado") == "cancelado":
+                            terminar("cancelado")
+                        else:
+                            terminar(
+                                "terminado",
+                                done=evento.get("done") or {},
+                                errores=[(Path(p), e) for p, e in
+                                         evento.get("errores", [])],
+                                excluidos=[
+                                    (Path(p), e) for p, e in
+                                    evento.get("excluidos", [])])
+                        return
+            if not viva():
+                return
+            if sesion["fase"] != "esperando_respuesta" and (
+                    time.monotonic() - sesion["ultimo_evento"]
+                    > SIN_RESPUESTA_PASO_SEGUNDOS):
+                if sesion["fase"] == "copiando" and \
+                        sesion["ruta_actual"]:
+                    saltar_atascado_y_seguir()
+                else:
+                    parar_hijo(proc)
+                    terminar("sin_respuesta")
+                return
+            if proc.poll() is not None:
+                # Murió sin resultado: si era copiando un archivo,
+                # se salta ese y se sigue con el resto.
+                if sesion["fase"] == "copiando" and \
+                        sesion["ruta_actual"]:
+                    saltar_atascado_y_seguir()
+                else:
+                    terminar("sin_respuesta")
+                return
+            try:
+                root.after(200, revisar_eventos)
+            except Exception:
+                pass
+
+        lanzar()
 
     paso1_btn.configure(command=lambda: ejecutar(1))
     paso2_btn.configure(command=lambda: ejecutar(2))
@@ -2017,7 +2869,40 @@ def cli(argv):
     SacarFotos.py --descargar ORIGEN [DESTINO_A_EXCLUIR]
     SacarFotos.py --paso1 ORIGEN DESTINO
     SacarFotos.py --paso2 DESTINO
+    Modos internos del proceso hijo (ventana):
+    SacarFotos.py --descargar-hijo ORIGEN [--excluir D] --protocolo DIR
+    SacarFotos.py --paso-hijo PASO ORIGEN DESTINO --protocolo DIR
     """
+    if argv[:1] in (["--descargar-hijo"], ["--paso-hijo"]):
+        modo = argv[0]
+        resto = argv[1:]
+        protocolo = ""
+        excluir = []
+        simular = "--simular-atasco" in resto
+        posicionales = []
+        i = 0
+        while i < len(resto):
+            if resto[i] == "--protocolo" and i + 1 < len(resto):
+                protocolo = resto[i + 1]
+                i += 2
+            elif resto[i] == "--excluir" and i + 1 < len(resto):
+                excluir.append(resto[i + 1])
+                i += 2
+            elif resto[i] == "--simular-atasco":
+                i += 1
+            else:
+                posicionales.append(resto[i])
+                i += 1
+        if not protocolo:
+            return 2
+        if modo == "--descargar-hijo" and posicionales:
+            return hijo_descargar(posicionales[0], excluir, protocolo,
+                                  simular_atasco=simular)
+        if modo == "--paso-hijo" and len(posicionales) >= 3:
+            return hijo_paso(int(posicionales[0]), posicionales[1],
+                             posicionales[2], protocolo,
+                             simular_atasco=simular)
+        return 2
     if len(argv) >= 2 and argv[0] == "--descargar":
         origen = argv[1]
         excluir = [argv[2]] if len(argv) >= 3 else []
