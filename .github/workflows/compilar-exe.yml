@@ -66,5 +66,5 @@ jobs:
           body: |
             Descarga SacarFotosICloud.exe y ábrelo en Windows.
             Programa en dos pasos para copiar fotos y vídeos de iCloud ordenados por fecha y convertir HEIC a JPG, sin borrar nada de iCloud.
-            Lee el README o el LEEME antes de empezar. Si te cuesta lo de Mantener siempre en este dispositivo, usa el botón opcional Descargarlas por mí: el programa lo marca por ti y espera a que iCloud descargue, con salidas para seguir con las ya descargadas si se atasca.
+            Al abrir sale un asistente corto en dos ventanas: primero iCloud y Fotos de iCloud, después tu carpeta con la opción Descárgalas por mí. Luego elige destino y pulsa Paso 1 y Paso 2. Lee el README o el LEEME si tienes dudas.
           files: dist/SacarFotosICloud.exe
