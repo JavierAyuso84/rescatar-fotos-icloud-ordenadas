@@ -1,4 +1,4 @@
-"""Sacar fotos de iCloud 1.2
+"""Sacar fotos de iCloud 1.3
 
 Programa sencillo en dos pasos, pensado para quien no controla mucho
 de informática:
@@ -17,8 +17,13 @@ de informática:
 El programa nunca borra fotos ni vídeos de iCloud ni de la carpeta
 de origen. Antes del Paso 1 avisa si detecta fotos o vídeos que solo
 están en la nube sin descargar en Windows, sin abrirlos para no
-forzar una descarga masiva, y deja abrir la carpeta para marcar
-«Mantener siempre en este dispositivo» o seguir igualmente.
+forzar una descarga masiva. Como opción, nunca obligatoria, el botón
+«Descargarlas por mí» marca él mismo «Mantener siempre en este
+dispositivo» en la carpeta y en todo lo que hay dentro y espera a
+que iCloud descargue, con salidas para seguir con las ya descargadas
+o cancelar la espera sin tocar nada si se atasca o no funciona.
+También se puede abrir la carpeta para marcarlo a mano o seguir
+igualmente.
 
 Al abrir muestra una primera pantalla de preparación para descargar
 iCloud para Windows, iniciar sesión y activar «Fotos de iCloud», y
@@ -51,7 +56,7 @@ import time
 from datetime import datetime, timedelta
 from pathlib import Path
 
-VERSION = "1.2"
+VERSION = "1.3"
 CARPETA_CONVERTIDAS = "Convertidas JPG"
 # Enlaces oficiales para preparar iCloud en Windows. El programa solo
 # los abre; nunca pide la contraseña de Apple ni inicia sesión.
@@ -64,9 +69,11 @@ TEXTO_PREPARACION_ICLOUD = (
     "2. Abre iCloud e inicia sesión con la misma cuenta de "
     "Apple del iPhone.\n"
     "3. Activa «Fotos de iCloud».\n"
-    "4. Espera a que descargue las fotos y vídeos. Si hace "
-    "falta, en el Explorador selecciónalos, clic derecho y "
-    "«Mantener siempre en este dispositivo».\n"
+    "4. Espera a que descargue las fotos y vídeos. Si te cuesta "
+    "lo de «Mantener siempre en este dispositivo», no hace falta "
+    "que lo hagas a mano: entra y pulsa el botón opcional "
+    "«Descargarlas por mí» y el programa lo marca por ti. Si se "
+    "atasca, puedes seguir igualmente con las ya descargadas.\n"
     "5. Conecta el disco externo donde guardarás la copia.\n\n"
     "Solo pulsa «Ya lo he hecho, aceptar y entrar» cuando "
     "lo hayas hecho. Si ya tienes tus fotos en una carpeta, "
@@ -150,6 +157,300 @@ def cloud_placeholder(path, attrs=None):
     if attrs is None:
         return False
     return bool(int(attrs) & ATRIBUTOS_SIN_DESCARGAR)
+
+
+# --- «Descargarlas por mí» (opcional, v1.3) -------------------------
+# Lógica comprobada primero en módulo aparte con atributos simulados
+# y después incorporada aquí. Marcar «Mantener siempre en este
+# dispositivo» es poner el estado anclado (pinned) del marcador de
+# nube; iCloud para Windows es quien descarga después. Nunca se
+# abre el contenido de un marcador para marcarlo, nunca se borra
+# nada y, si el marcado falla o la descarga se atasca, el resto del
+# programa sigue igual: es una opción, no un requisito.
+CF_PIN_STATE_PINNED = 1
+CF_SET_PIN_FLAG_NONE = 0
+CF_SET_PIN_FLAG_RECURSE = 1
+
+
+def atributos_mantener(attrs):
+    """Atributos con «Mantener siempre» puesto y «Liberar» quitado.
+
+    Función pura para pruebas: conserva el resto de atributos.
+    """
+    return (int(attrs) | FILE_ATTRIBUTE_PINNED) & ~FILE_ATTRIBUTE_UNPINNED
+
+
+def _marcar_con_cfapi(path, recursivo):
+    """CfSetPinState de Windows (cldapi.dll). (True, '') o (False, motivo).
+
+    Es la vía oficial: cualquier aplicación puede fijar el estado
+    anclado de un marcador, igual que el clic derecho del
+    Explorador. El archivo se abre solo con acceso a atributos y
+    como punto de reanálisis, sin leer su contenido, para no forzar
+    la descarga al abrirlo.
+    """
+    import ctypes
+    from ctypes import wintypes
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    cldapi = ctypes.WinDLL("cldapi", use_last_error=True)
+    FILE_READ_ATTRIBUTES = 0x0080
+    FILE_WRITE_ATTRIBUTES = 0x0100
+    FILE_SHARE_ALL = 0x0001 | 0x0002 | 0x0004
+    OPEN_EXISTING = 3
+    FILE_FLAG_BACKUP_SEMANTICS = 0x02000000
+    FILE_FLAG_OPEN_REPARSE_POINT = 0x00200000
+    kernel32.CreateFileW.argtypes = [
+        wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD,
+        ctypes.c_void_p, wintypes.DWORD, wintypes.DWORD,
+        wintypes.HANDLE]
+    kernel32.CreateFileW.restype = wintypes.HANDLE
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel32.CloseHandle.restype = wintypes.BOOL
+    cldapi.CfSetPinState.argtypes = [
+        wintypes.HANDLE, ctypes.c_int, ctypes.c_int, ctypes.c_void_p]
+    cldapi.CfSetPinState.restype = ctypes.c_long  # HRESULT
+    handle = kernel32.CreateFileW(
+        str(path), FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES,
+        FILE_SHARE_ALL, None, OPEN_EXISTING,
+        FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, None)
+    if not handle or handle == wintypes.HANDLE(-1).value:
+        return False, f"CreateFileW error {ctypes.get_last_error()}"
+    try:
+        flags = (CF_SET_PIN_FLAG_RECURSE if recursivo
+                 else CF_SET_PIN_FLAG_NONE)
+        hr = cldapi.CfSetPinState(handle, CF_PIN_STATE_PINNED, flags, None)
+        if hr < 0:
+            return False, f"CfSetPinState HRESULT 0x{hr & 0xFFFFFFFF:08X}"
+        return True, ""
+    finally:
+        kernel32.CloseHandle(handle)
+
+
+def _marcar_con_atributos(path):
+    """Respaldo: SetFileAttributesW poniendo PINNED y quitando UNPINNED.
+
+    Solo se pasan atributos que Windows deja cambiar, para que un
+    atributo de directorio o de marcador no haga fallar la llamada.
+    """
+    import ctypes
+    from ctypes import wintypes
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.SetFileAttributesW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD]
+    kernel32.SetFileAttributesW.restype = wintypes.BOOL
+    attrs = windows_file_attributes(path)
+    if attrs is None:
+        attrs = 0
+    cambiables = (0x0001 | 0x0002 | 0x0004 | 0x0020 | 0x2000
+                  | FILE_ATTRIBUTE_PINNED | FILE_ATTRIBUTE_UNPINNED)
+    nuevos = atributos_mantener(attrs) & cambiables
+    if kernel32.SetFileAttributesW(str(path), nuevos):
+        return True, ""
+    return False, f"SetFileAttributesW error {ctypes.get_last_error()}"
+
+
+def marcar_mantener_siempre(path, recursivo=False):
+    """Marca «Mantener siempre en este dispositivo». (ok, motivo).
+
+    Primero la vía oficial CfSetPinState y, si esa no vale en ese
+    equipo, el atributo PINNED a pelo. Fuera de Windows devuelve
+    (False, motivo) sin fallar: la opción simplemente no se usa.
+    """
+    if os.name != "nt":
+        return False, "solo funciona en Windows"
+    errores = []
+    for intento in (lambda: _marcar_con_cfapi(path, recursivo),
+                    lambda: _marcar_con_atributos(path)):
+        try:
+            ok, motivo = intento()
+        except Exception as e:
+            ok, motivo = False, f"{type(e).__name__}: {e}"
+        if ok:
+            return True, ""
+        errores.append(motivo)
+    return False, "; ".join(errores)
+
+
+def listar_para_descargar(origen, exclude=()):
+    """(carpetas, archivos) foto/vídeo del origen, sin abrir nada.
+
+    Archivos: lista de (ruta, tamaño, sin_descargar). No sigue
+    enlaces y no entra en las carpetas excluidas (el destino si está
+    dentro del origen). Solo mira nombres, tamaños y atributos.
+    """
+    origen = Path(origen)
+    excluidas = set()
+    for e in exclude:
+        try:
+            excluidas.add(Path(e).resolve())
+        except Exception:
+            pass
+    carpetas, archivos = [], []
+    for root, dirs, files in os.walk(origen):
+        root = Path(root)
+        keep = []
+        for d in dirs:
+            p = root / d
+            if p.is_symlink():
+                continue
+            try:
+                if p.resolve() in excluidas:
+                    continue
+            except Exception:
+                pass
+            keep.append(d)
+            carpetas.append(p)
+        dirs[:] = keep
+        for name in files:
+            if name.lower() in IGNORE_NAMES or name.lower().endswith(".json"):
+                continue
+            p = root / name
+            if p.is_symlink() or ext(p) not in CONVERT | COPY_PHOTO | VIDEO:
+                continue
+            try:
+                size = p.stat().st_size
+            except OSError:
+                size = 0
+            archivos.append((p, size, cloud_placeholder(p)))
+    return carpetas, archivos
+
+
+def descargar_por_mi(origen, exclude=(), progress=None, cancelado=None,
+                     marcar=None, attrs_func=None, dormir=None,
+                     intervalo=3, limite_bytes=None):
+    """Marca «Mantener siempre» y espera a que iCloud descargue.
+
+    Opcional y sin callejón: si no se puede marcar nada, vuelve
+    enseguida; si se cancela la espera, vuelve con la lista de los
+    que faltan; los errores se cuentan y se listan, el resto sigue.
+    Con `limite_bytes` solo marca una parte que quepa (por orden de
+    ruta), para cuando no cabe todo en el disco.
+
+    Devuelve un diccionario con el resultado en cristiano. Las
+    funciones de marcar/atributos/dormir se pueden inyectar en
+    pruebas con atributos simulados.
+    """
+    marcar = marcar or marcar_mantener_siempre
+    attrs_func = attrs_func or windows_file_attributes
+    dormir = dormir or time.sleep
+    origen = Path(origen)
+    carpetas, archivos = listar_para_descargar(origen, exclude=exclude)
+    pendientes = [(p, s) for p, s, sin in archivos if sin]
+    resultado = {
+        "total": len(archivos),
+        "pendientes_antes": len(pendientes),
+        "bytes_pendientes": sum(s for _, s in pendientes),
+        "marcadas": 0, "errores": [], "faltan": [],
+        "cancelado": False, "parcial": False, "estado": "",
+    }
+    if not pendientes:
+        resultado["estado"] = "ya_descargadas"
+        return resultado
+    a_marcar = pendientes
+    if limite_bytes is not None:
+        a_marcar, acumulado = [], 0
+        for p, s in sorted(pendientes, key=lambda x: str(x[0]).lower()):
+            if a_marcar and acumulado + s > limite_bytes:
+                continue
+            a_marcar.append((p, s))
+            acumulado += s
+        resultado["parcial"] = len(a_marcar) < len(pendientes)
+        resultado["bytes_a_descargar"] = acumulado
+    # La carpeta raíz y las subcarpetas primero (recursivo en la raíz
+    # si la vía oficial vale), y después cada archivo pendiente: así
+    # vale tanto si iCloud obedece a la carpeta como si solo obedece
+    # archivo a archivo. Lo ya descargado no se marca: no hace falta
+    # y así no se cambia su estado sin necesidad. En modo parcial no
+    # se marca la raíz recursiva, porque bajaría también lo que no
+    # cabe; solo los archivos elegidos.
+    if not resultado["parcial"]:
+        for carpeta in [origen] + carpetas:
+            ok, motivo = marcar(carpeta, recursivo=(carpeta == origen))
+            if ok:
+                resultado["marcadas"] += 1
+            else:
+                resultado["errores"].append((carpeta, motivo))
+    for p, _s in a_marcar:
+        ok, motivo = marcar(p, recursivo=False)
+        if ok:
+            resultado["marcadas"] += 1
+        else:
+            resultado["errores"].append((p, motivo))
+    resultado["a_descargar"] = len(a_marcar)
+    rutas = [p for p, _ in a_marcar]
+    if resultado["marcadas"] == 0:
+        resultado["faltan"] = rutas
+        resultado["estado"] = "no_se_pudo_marcar"
+        return resultado
+    while True:
+        faltan = [p for p in rutas
+                  if cloud_placeholder(p, attrs=attrs_func(p))]
+        if progress:
+            try:
+                progress(len(faltan), len(rutas))
+            except Exception:
+                pass
+        resultado["faltan"] = faltan
+        if not faltan:
+            resultado["estado"] = ("descargadas_parcial"
+                                   if resultado["parcial"]
+                                   else "descargadas")
+            return resultado
+        if cancelado and cancelado():
+            resultado["cancelado"] = True
+            resultado["estado"] = "cancelado"
+            return resultado
+        dormir(intervalo)
+
+
+def resumen_descarga(resultado):
+    """Texto en cristiano del resultado de «Descargarlas por mí»."""
+    estado = resultado.get("estado", "")
+    faltan = resultado.get("faltan", [])
+    errores = resultado.get("errores", [])
+    if estado == "ya_descargadas":
+        lines = ["Ya están todas descargadas en este ordenador. "
+                 "Puedes pulsar el Paso 1 cuando quieras."]
+    elif estado == "descargadas":
+        lines = ["Descarga terminada: ya están todas en este "
+                 "ordenador. Puedes pulsar el Paso 1 cuando quieras."]
+    elif estado == "descargadas_parcial":
+        quedan = (resultado["pendientes_antes"]
+                  - resultado.get("a_descargar", 0))
+        lines = ["La parte que cabía ya está descargada. Quedan "
+                 f"{quedan} por bajar; cuando copies esta parte "
+                 "con el Paso 1 y liberes espacio, vuelve a pulsar "
+                 "«Descargarlas por mí» para seguir con el resto."]
+    elif estado == "no_se_pudo_marcar":
+        lines = ["No se ha podido marcar «Mantener siempre en este "
+                 "dispositivo» desde el programa en este ordenador. "
+                 "No pasa nada: no se ha tocado nada y puedes seguir "
+                 "con las ya descargadas, marcarlo a mano en el "
+                 "Explorador o seguir igualmente con el Paso 1."]
+    elif estado == "cancelado":
+        lines = [f"Espera cancelada sin tocar nada. Todavía faltan "
+                 f"{len(faltan)} por descargar; iCloud puede seguir "
+                 "bajándolas por su cuenta. Puedes seguir con las ya "
+                 "descargadas o volver a pulsar «Descargarlas por "
+                 "mí» otro rato."]
+    else:
+        lines = [f"Quedan {len(faltan)} por descargar."]
+    if errores:
+        lines.append(f"No se pudieron marcar {len(errores)} "
+                     "(se saltaron y el resto siguió):")
+        for p, e in errores[:20]:
+            lines.append(f"  No se pudo marcar: {p} — {e}")
+        if len(errores) > 20:
+            lines.append(f"  … y {len(errores) - 20} más")
+    if faltan and estado in ("cancelado", "no_se_pudo_marcar"):
+        lines.append("Faltan por descargar, por si quieres "
+                     "reintentarlo:")
+        for p in faltan[:20]:
+            lines.append(f"  Falta: {p}")
+        if len(faltan) > 20:
+            lines.append(f"  … y {len(faltan) - 20} más")
+    lines.append("No se ha borrado ninguna foto ni ningún vídeo de "
+                 "iCloud ni del origen.")
+    return "\n".join(lines)
 
 
 def config_path():
@@ -538,10 +839,13 @@ def aviso_sin_descargar(items, max_ejemplos=5):
         "que fallen se saltarán y quedarán en la lista final; el "
         "resto seguirá.",
         "",
-        "Lo fácil y seguro: abre la carpeta de iCloud, selecciona "
-        "las fotos y vídeos, clic derecho y «Mantener siempre en "
-        "este dispositivo» o «Descargar ahora». Espera a que "
-        "termine y vuelve a pulsar el Paso 1.",
+        "Lo fácil: pulsa «Descargarlas por mí» y el programa marca "
+        "«Mantener siempre en este dispositivo» por ti y espera a "
+        "que iCloud descargue. Es opcional: si se atasca o no "
+        "funciona, puedes seguir con las ya descargadas. También "
+        "puedes hacerlo a mano abriendo la carpeta de iCloud, "
+        "seleccionando las fotos y vídeos, clic derecho y "
+        "«Mantener siempre en este dispositivo» o «Descargar ahora».",
         "",
         "Ejemplos sin descargar:",
     ]
@@ -858,7 +1162,8 @@ def main():
     if mostrar_preparacion_al_abrir():
         root.withdraw()
     origen_var, destino_var = tk.StringVar(), tk.StringVar()
-    state = {"errors": [], "running": False}
+    state = {"errors": [], "running": False, "descargando": False,
+             "cancelar_descarga": None, "seguir_tras_descarga": False}
     # Facilidades seguras: recordar las últimas carpetas y proponer
     # la carpeta habitual de iCloud si existe. Solo rutas, nada de
     # contraseñas. Si algo falla, se eligen a mano como siempre.
@@ -891,8 +1196,12 @@ def main():
         "copian tal cual, sin convertir.\n"
         "Este programa nunca borra fotos ni vídeos de iCloud ni de la "
         "carpeta de origen. Antes del Paso 1 te avisará si detecta "
-        "fotos o vídeos sin descargar. Si necesitas repasar la "
-        "preparación de iCloud, pulsa «Preparación iCloud» abajo."
+        "fotos o vídeos sin descargar; con el botón opcional "
+        "«Descargarlas por mí» el programa marca «Mantener siempre "
+        "en este dispositivo» por ti y espera a que iCloud las baje. "
+        "Si se atasca, puedes seguir con las ya descargadas. Si "
+        "necesitas repasar la preparación de iCloud, pulsa "
+        "«Preparación iCloud» abajo."
     )).grid(row=1, column=0, sticky="w", pady=(0, 10))
 
     def fila(r, texto_boton, var):
@@ -915,6 +1224,9 @@ def main():
     paso1_btn.pack(side="left", ipadx=10, ipady=8)
     paso2_btn = ttk.Button(botones, text="Paso 2: Convertir a JPG")
     paso2_btn.pack(side="left", padx=10, ipadx=10, ipady=8)
+    descargar_btn = ttk.Button(
+        botones, text="Descargarlas por mí (opcional)")
+    descargar_btn.pack(side="left", ipadx=10, ipady=8)
 
     bar = ttk.Progressbar(frm, maximum=100)
     bar.grid(row=7, column=0, sticky="ew", pady=4)
@@ -936,6 +1248,12 @@ def main():
     copy_btn.pack(side="left")
     prep_btn = ttk.Button(btns, text="Preparación iCloud")
     prep_btn.pack(side="left", padx=6)
+    seguir_descarga_btn = ttk.Button(
+        btns, text="Seguir con las que ya están", state="disabled")
+    seguir_descarga_btn.pack(side="left", padx=6)
+    cancelar_espera_btn = ttk.Button(
+        btns, text="Cancelar espera", state="disabled")
+    cancelar_espera_btn.pack(side="left")
 
     def say(txt):
         log.insert("end", txt + "\n")
@@ -1096,6 +1414,207 @@ def main():
         estado = "disabled" if running else "normal"
         paso1_btn.configure(state=estado)
         paso2_btn.configure(state=estado)
+        descargar_btn.configure(state=estado)
+
+    def preguntar_espacio_descarga(necesario, libre, pendientes):
+        """Si no cabe todo: parte que quepa, seguir o cancelar."""
+        resultado = {"opcion": "cancelar"}
+        dlg = tk.Toplevel(root)
+        dlg.title("No cabe todo en este disco")
+        dlg.transient(root)
+        dlg.grab_set()
+        ttk.Label(dlg, wraplength=560, justify="left", text=(
+            f"Quedan {pendientes} fotos o vídeos por descargar "
+            f"({size_text(necesario)}) y en este disco solo quedan "
+            f"{size_text(libre)} libres. Si se descarga todo, el "
+            "disco se llenaría.\n\n"
+            "Puedes descargar solo una parte que quepa, copiarla con "
+            "el Paso 1, liberar espacio y repetir; seguir con las "
+            "que ya están descargadas; o cancelar sin tocar nada."
+        )).pack(padx=16, pady=14, anchor="w")
+        fila_btns = ttk.Frame(dlg)
+        fila_btns.pack(padx=16, pady=(0, 14), anchor="w")
+
+        def elegir(opcion):
+            resultado["opcion"] = opcion
+            dlg.destroy()
+
+        ttk.Button(fila_btns, text="Descargar una parte que quepa",
+                   command=lambda: elegir("parte")).pack(
+                       side="left", ipadx=8, ipady=6)
+        ttk.Button(fila_btns, text="Seguir con las que ya están",
+                   command=lambda: elegir("seguir")).pack(
+                       side="left", padx=8, ipadx=8, ipady=6)
+        ttk.Button(fila_btns, text="Cancelar",
+                   command=lambda: elegir("cancelar")).pack(
+                       side="left", ipadx=8, ipady=6)
+        dlg.protocol("WM_DELETE_WINDOW", lambda: elegir("cancelar"))
+        dlg.wait_window()
+        return resultado["opcion"]
+
+    def iniciar_descarga(despues_paso1=False):
+        """«Descargarlas por mí»: opcional, con salidas siempre.
+
+        Marca «Mantener siempre en este dispositivo» y espera
+        mirando cuántas quedan. «Seguir con las que ya están» y
+        «Cancelar espera» están activos durante toda la espera; si
+        se atasca o no funciona, el Paso 1 sigue pudiendo hacerse.
+        """
+        if state["running"] or state["descargando"]:
+            return
+        origen = origen_var.get().strip()
+        destino = destino_var.get().strip()
+        if not origen or not Path(origen).is_dir():
+            messagebox.showwarning(
+                "Antes de empezar",
+                "Falta la carpeta de iCloud.\n\n"
+                "Pulsa «1. Elegir carpeta de iCloud» y elige la "
+                "carpeta donde están las fotos. Después, si quieres, "
+                "pulsa «Descargarlas por mí».")
+            return
+        guardar_ultimas_carpetas(origen, destino)
+        set_running(True)
+        state["descargando"] = True
+        state["seguir_tras_descarga"] = False
+        cancelar = threading.Event()
+        state["cancelar_descarga"] = cancelar
+        bar.configure(value=0)
+        status.configure(text="Mirando qué falta por descargar…")
+
+        def parar(seguir):
+            state["seguir_tras_descarga"] = seguir
+            cancelar.set()
+            status.configure(text=(
+                "Vale, paro la espera y sigo con las que ya están…"
+                if seguir else "Cancelando la espera…"))
+
+        seguir_descarga_btn.configure(
+            state="normal", command=lambda: parar(True))
+        cancelar_espera_btn.configure(
+            state="normal", command=lambda: parar(False))
+
+        def terminar(resultado):
+            state["descargando"] = False
+            state["cancelar_descarga"] = None
+            seguir_descarga_btn.configure(state="disabled")
+            cancelar_espera_btn.configure(state="disabled")
+            set_running(False)
+            bar.configure(value=100 if not resultado.get("faltan") else 0)
+            faltan = [(p, "todavía sin descargar")
+                      for p in resultado.get("faltan", [])]
+            state["errors"] = resultado.get("errores", []) + faltan
+            copy_btn.configure(
+                state="normal" if state["errors"] else "disabled")
+            say(resumen_descarga(resultado))
+            say("")
+            status.configure(text="Descarga terminada." if not faltan
+                             else "Quedan fotos por descargar.")
+            if state["seguir_tras_descarga"] or (
+                    despues_paso1 and resultado.get("estado") in (
+                        "descargadas", "descargadas_parcial",
+                        "ya_descargadas")):
+                # Venía del aviso del Paso 1 y la descarga acabó, o
+                # ha pedido seguir con las que ya están: se vuelve a
+                # revisar y copiar. Cancelar la espera no sigue solo.
+                ejecutar(1)
+
+        def trabajar():
+            try:
+                _carpetas, archivos = listar_para_descargar(
+                    origen, exclude=[destino] if destino else [])
+                pendientes = [(p, s) for p, s, sin in archivos if sin]
+                if not pendientes:
+                    root.after(0, lambda: terminar({
+                        "estado": "ya_descargadas", "faltan": [],
+                        "errores": [], "pendientes_antes": 0}))
+                    return
+                necesario = sum(s for _p, s in pendientes)
+                libre = free_space(origen)
+                limite = None
+                if libre is not None and libre < necesario:
+                    opcion_caja = {}
+
+                    def preguntar():
+                        opcion_caja["opcion"] = (
+                            preguntar_espacio_descarga(
+                                necesario, libre, len(pendientes)))
+                    # Preguntar en el hilo de la ventana y esperar.
+                    hecho = threading.Event()
+                    root.after(0, lambda: (preguntar(), hecho.set()))
+                    hecho.wait()
+                    opcion = opcion_caja.get("opcion", "cancelar")
+                    if opcion == "seguir":
+                        # Salida pedida: seguir con las ya descargadas.
+                        state["seguir_tras_descarga"] = True
+                        root.after(0, lambda: terminar({
+                            "estado": "cancelado",
+                            "faltan": [p for p, _s in pendientes],
+                            "errores": [],
+                            "pendientes_antes": len(pendientes)}))
+                        return
+                    if opcion != "parte":
+                        root.after(0, lambda: terminar({
+                            "estado": "cancelado",
+                            "faltan": [p for p, _s in pendientes],
+                            "errores": [],
+                            "pendientes_antes": len(pendientes)}))
+                        return
+                    # Dejar un margen para que el disco no quede a cero.
+                    limite = max(0, libre - 500 * 1024 * 1024)
+                txt = (
+                    f"Se van a marcar «Mantener siempre en este "
+                    f"dispositivo» {len(pendientes)} fotos o vídeos "
+                    f"sin descargar ({size_text(necesario)}) y se "
+                    "esperará a que iCloud los baje a este ordenador."
+                    + ("\n\nComo no cabe todo, solo se descargará una "
+                       "parte que quepa." if limite is not None else "")
+                    + "\n\nPuede tardar según tu conexión. No cierres "
+                    "iCloud. Si se atasca, pulsa «Seguir con las que "
+                    "ya están» o «Cancelar espera»: no se borra nada "
+                    "y el Paso 1 sigue pudiendo hacerse.\n\n"
+                    "¿Seguimos?")
+                confirmado = {}
+
+                def confirmar_descarga():
+                    confirmado["ok"] = messagebox.askokcancel(
+                        "Descargarlas por mí (opcional)", txt)
+                hecho2 = threading.Event()
+                root.after(0, lambda: (confirmar_descarga(),
+                                       hecho2.set()))
+                hecho2.wait()
+                if not confirmado.get("ok"):
+                    root.after(0, lambda: terminar({
+                        "estado": "cancelado",
+                        "faltan": [p for p, _s in pendientes],
+                        "errores": [],
+                        "pendientes_antes": len(pendientes)}))
+                    return
+
+                def prog(quedan, total):
+                    hechas = total - quedan
+                    root.after(0, lambda quedan=quedan, total=total,
+                               hechas=hechas: (
+                        bar.configure(
+                            value=100 * hechas / total if total else 100),
+                        status.configure(text=(
+                            f"Descargando tus fotos, quedan {quedan} "
+                            f"de {total}, no cierres iCloud. Puedes "
+                            "seguir con las que ya están o cancelar "
+                            "la espera."))))
+                resultado = descargar_por_mi(
+                    origen, exclude=[destino] if destino else [],
+                    progress=prog, cancelado=cancelar.is_set,
+                    limite_bytes=limite)
+            except Exception as e:
+                resultado = {"estado": "no_se_pudo_marcar",
+                             "faltan": [], "pendientes_antes": 0,
+                             "errores": [(Path(origen),
+                                          f"{type(e).__name__}: {e}")]}
+            root.after(0, lambda: terminar(resultado))
+
+        threading.Thread(target=trabajar, daemon=True).start()
+
+    descargar_btn.configure(command=lambda: iniciar_descarga(False))
 
     def ejecutar(paso):
         if state["running"]:
@@ -1187,9 +1706,13 @@ def main():
                 dlg.destroy()
 
             ttk.Button(
+                fila_btns, text="Descargarlas por mí",
+                command=lambda: elegir("descargar")).pack(
+                    side="left", ipadx=8, ipady=6)
+            ttk.Button(
                 fila_btns, text="Abrir carpeta de iCloud",
                 command=lambda: elegir("abrir")).pack(
-                    side="left", ipadx=8, ipady=6)
+                    side="left", padx=8, ipadx=8, ipady=6)
             ttk.Button(
                 fila_btns, text="Seguir igualmente",
                 command=lambda: elegir("seguir")).pack(
@@ -1207,6 +1730,13 @@ def main():
                 aviso = aviso_sin_descargar(items)
                 if aviso:
                     opcion = preguntar_sin_descargar(aviso)
+                    if opcion == "descargar":
+                        set_running(False)
+                        say("Vale, las descargo por ti. Es opcional: "
+                            "si se atasca, pulsa «Seguir con las que "
+                            "ya están» o «Cancelar espera».")
+                        iniciar_descarga(despues_paso1=True)
+                        return
                     if opcion == "abrir":
                         set_running(False)
                         abrir_origen()
@@ -1283,9 +1813,41 @@ def main():
 
 def cli(argv):
     """Uso sin ventana, para pruebas:
+    SacarFotos.py --descargar ORIGEN [DESTINO_A_EXCLUIR]
     SacarFotos.py --paso1 ORIGEN DESTINO
     SacarFotos.py --paso2 DESTINO
     """
+    if len(argv) >= 2 and argv[0] == "--descargar":
+        origen = argv[1]
+        excluir = [argv[2]] if len(argv) >= 3 else []
+        if not Path(origen).is_dir():
+            print(f"La carpeta de origen no existe:\n{origen}")
+            return 2
+        _carpetas, archivos = listar_para_descargar(
+            origen, exclude=excluir)
+        pendientes = [(p, s) for p, s, sin in archivos if sin]
+        necesario = sum(s for _p, s in pendientes)
+        libre = free_space(origen)
+        limite = None
+        if pendientes and libre is not None and libre < necesario:
+            print(f"Ojo: quedan {len(pendientes)} por descargar "
+                  f"({size_text(necesario)}) y solo quedan "
+                  f"{size_text(libre)} libres en ese disco. Se "
+                  "descargará solo una parte que quepa.")
+            limite = max(0, libre - 500 * 1024 * 1024)
+        try:
+            resultado = descargar_por_mi(
+                origen, exclude=excluir, limite_bytes=limite,
+                progress=lambda quedan, total: print(
+                    f"Descargando tus fotos, quedan {quedan} de "
+                    f"{total}, no cierres iCloud. Ctrl+C para "
+                    "cancelar la espera."))
+        except KeyboardInterrupt:
+            print("Espera cancelada sin tocar nada. iCloud puede "
+                  "seguir bajándolas por su cuenta.")
+            return 0
+        print(resumen_descarga(resultado))
+        return 0
     if len(argv) >= 2 and argv[0] == "--paso1":
         origen, destino = argv[1], argv[2]
         aviso = validar(origen, destino)
