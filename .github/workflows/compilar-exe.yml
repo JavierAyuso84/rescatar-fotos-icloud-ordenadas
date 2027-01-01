@@ -50,6 +50,37 @@ jobs:
           if ($p.ExitCode -ne 0) { throw "El ejecutable no abrió (código $($p.ExitCode))" }
           Write-Host "El ejecutable abre bien."
 
+      # La descarga y el Paso 1 van en procesos hijo del propio
+      # .exe (sin consola) que hablan por archivos: se comprueba
+      # que el .exe compilado sabe ser hijo y responder, no solo
+      # abrir la ventana.
+      - name: Probar procesos hijo del ejecutable
+        shell: pwsh
+        run: |
+          $origen = New-Item -ItemType Directory -Force prueba-origen
+          $destino = Join-Path $PWD "prueba-destino"
+          Set-Content -Path (Join-Path $origen "IMG_20240101_120000.jpg") -Value "foto de prueba" -NoNewline
+          $proto1 = New-Item -ItemType Directory -Force prueba-proto-descarga
+          $p = Start-Process -FilePath dist/SacarFotosICloud.exe -ArgumentList @('--descargar-hijo', $origen.FullName, '--protocolo', $proto1.FullName) -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "Hijo de descarga falló (código $($p.ExitCode))" }
+          $eventos = Get-Content (Join-Path $proto1 "eventos.jsonl") -Raw
+          if ($eventos -notmatch 'ya_descargadas') { throw "Hijo de descarga sin resultado: $eventos" }
+          $proto2 = New-Item -ItemType Directory -Force prueba-proto-paso
+          $p = Start-Process -FilePath dist/SacarFotosICloud.exe -ArgumentList @('--paso-hijo', '1', $origen.FullName, $destino, '--protocolo', $proto2.FullName) -PassThru
+          $limite = (Get-Date).AddSeconds(60)
+          while ((Get-Date) -lt $limite) {
+            $f = Join-Path $proto2 "eventos.jsonl"
+            if ((Test-Path $f) -and ((Get-Content $f -Raw) -match '"previo"')) { break }
+            Start-Sleep -Milliseconds 300
+          }
+          Set-Content -Path (Join-Path $proto2 "respuesta.txt") -Value "forzar" -NoNewline
+          $p.WaitForExit(60000) | Out-Null
+          if (-not $p.HasExited) { $p.Kill(); throw "Hijo de Paso 1 no terminó" }
+          $eventos = Get-Content (Join-Path $proto2 "eventos.jsonl") -Raw
+          if ($eventos -notmatch '"terminado"') { throw "Hijo de Paso 1 sin resultado: $eventos" }
+          if (-not (Test-Path (Join-Path $destino "2024\2024-01\IMG_20240101_120000.jpg"))) { throw "Paso 1 del hijo no copió la foto" }
+          Write-Host "Procesos hijo del ejecutable bien."
+
       - name: Subir ejecutable como artefacto
         uses: actions/upload-artifact@v4
         with:
