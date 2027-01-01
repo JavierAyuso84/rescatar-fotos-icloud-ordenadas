@@ -5,6 +5,7 @@ Crea una carpeta temporal, monta fotos de mentira y comprueba el
 paso 1 (ordenar sin convertir) y el paso 2 (convertir sin borrar).
 """
 import os
+import pathlib
 import shutil
 import sys
 import tempfile
@@ -395,6 +396,20 @@ def main():
           and "detalle de prueba" in
           (carpeta_error / "ultimo_error.txt").read_text(
               encoding="utf-8"))
+
+    # La ventana se enseña antes de tocar carpetas de iCloud o
+    # recordadas: eso fue lo que dejó sin abrir la v1.1 en un
+    # Windows real (la v1.0, sin esa comprobación, sí abría).
+    fuente = (base.parent / "SacarFotos.py")
+    texto_main = pathlib.Path(sf.__file__).read_text(encoding="utf-8")
+    main_txt = texto_main[texto_main.index("def main():"):]
+    check("al arrancar no se prueban carpetas antes de la ventana",
+          "cargar_ultimas_carpetas()" not in
+          main_txt.split("def buscar_carpetas_en_segundo_plano")[0]
+          and "proponer_carpeta_icloud()" not in
+          main_txt.split("def buscar_carpetas_en_segundo_plano")[0]
+          and main_txt.index("root.update()")
+          < main_txt.index("root.after(150, buscar_carpetas"))
 
     print(f"\nCarpeta de prueba: {base}")
     if fallos:
