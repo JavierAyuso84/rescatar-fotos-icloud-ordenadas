@@ -430,6 +430,151 @@ def main():
           and main_txt.index("root.update()")
           < main_txt.index("root.after(150, buscar_carpetas"))
 
+    # --- v1.4.1: atasco de iCloud no cuelga la ventana ---
+    # Probado en Windows real: «Descárgalas por mí» se quedó en
+    # «Mirando qué falta por descargar…» y ni seguir, ni cancelar,
+    # ni salir, ni la X cerraban. Ahora va en proceso hijo matable
+    # y copiar forzando la descarga se mantiene, que sí descarga.
+    import json as _json
+    import time as _time
+    check("vigilancia sin eventos abandona",
+          sf.descarga_atascada(1000, 1000 - sf.SIN_RESPUESTA_SEGUNDOS - 1,
+                               1000, "mirando") == "sin_respuesta")
+    check("vigilancia con eventos recientes sigue",
+          sf.descarga_atascada(1000, 999, 999, "mirando") == "")
+    check("vigilancia esperando a la persona no cuenta",
+          sf.descarga_atascada(100000, 0, 0,
+                               "esperando_respuesta") == "")
+    check("vigilancia sin avance en descarga abandona",
+          sf.descarga_atascada(
+              10000, 9999, 10000 - sf.SIN_AVANCE_SEGUNDOS - 1,
+              "esperando_descarga") == "atascado")
+    check("resumen sin respuesta con salida",
+          "no responde" in sf.resumen_descarga(
+              {"estado": "sin_respuesta", "faltan": [],
+               "errores": []})
+          and "Paso 1" in sf.resumen_descarga(
+              {"estado": "sin_respuesta", "faltan": [],
+               "errores": []}))
+    ya_sep, saltados_sep = sf.separar_sin_descargar(items_nube)
+    check("separar sin descargar lista los saltados",
+          len(ya_sep) == 1 and len(saltados_sep) == 2
+          and all("sin descargar" in e for _p, e in saltados_sep))
+    latidos = []
+    copia_tmp = base / "copia_trozos.bin"
+    sf.copiar_por_trozos(origen / "IMG_0001.JPG", copia_tmp,
+                         latido=lambda: latidos.append(1))
+    check("copiar por trozos copia y avisa",
+          copia_tmp.read_bytes()
+          == (origen / "IMG_0001.JPG").read_bytes() and latidos)
+    avances_scan = []
+    sf.scan(origen, progress=avances_scan.append)
+    check("scan avisa según avanza", len(avances_scan) >= 2)
+
+    def leer_eventos(protocolo):
+        try:
+            return [_json.loads(linea) for linea in
+                    (protocolo / "eventos.jsonl").read_text(
+                        encoding="utf-8").splitlines() if linea.strip()]
+        except Exception:
+            return []
+
+    def esperar_evento(protocolo, tipo, segundos=20):
+        fin = _time.monotonic() + segundos
+        while _time.monotonic() < fin:
+            for evento in leer_eventos(protocolo):
+                if evento.get("tipo") == tipo:
+                    return evento
+            _time.sleep(0.1)
+        return None
+
+    # Hijo de descarga con carpeta ya descargada: resultado solo.
+    proto1 = base / "proto-descarga-ok"
+    proc = sf.lanzar_hijo_descarga(origen, [destino], proto1)
+    evento = esperar_evento(proto1, "resultado")
+    proc.wait(timeout=20)
+    check("hijo descarga ya descargadas responde",
+          evento is not None
+          and evento["resultado"]["estado"] == "ya_descargadas")
+    # Hijo de descarga atascado (iCloud que nunca responde):
+    # pararlo es al instante, sin esperar a iCloud.
+    proto2 = base / "proto-descarga-atasco"
+    proc = sf.lanzar_hijo_descarga(origen, [], proto2,
+                                   simular_atasco=True)
+    check("hijo atascado avisa mirando y se queda",
+          esperar_evento(proto2, "mirando") is not None
+          and proc.poll() is None)
+    t0 = _time.monotonic()
+    sf.parar_hijo(proc)
+    proc.wait(timeout=10)
+    check("parar hijo atascado es al instante",
+          _time.monotonic() - t0 < 5 and proc.poll() is not None)
+    # Hijo Paso 1 forzando: previo, respuesta y copia hecha.
+    origen_hijo = base / "OrigenHijo"
+    destino_hijo = base / "DestinoHijo"
+    origen_hijo.mkdir()
+    jpg_con_exif(origen_hijo / "IMG_0007.JPG")
+    proto3 = base / "proto-paso-ok"
+    proc = sf.lanzar_hijo_paso(1, origen_hijo, destino_hijo, proto3)
+    previo = esperar_evento(proto3, "previo")
+    check("hijo paso1 previo con resumen",
+          previo is not None and previo["total"] == 1
+          and "PASO 1" in previo["resumen"])
+    (proto3 / "respuesta.txt").write_text("forzar", encoding="utf-8")
+    evento = esperar_evento(proto3, "resultado")
+    proc.wait(timeout=20)
+    check("hijo paso1 forzando copia y termina",
+          evento is not None and evento["estado"] == "terminado"
+          and (destino_hijo / "2024" / "2024-05"
+               / "IMG_0007.JPG").exists())
+    # Hijo Paso 1 atascado copiando un archivo: parar al instante
+    # y relanzar saltando ese archivo sigue con el resto.
+    proto4 = base / "proto-paso-atasco"
+    proc = sf.lanzar_hijo_paso(
+        1, origen_hijo, base / "DestinoHijoAtasco", proto4,
+        simular_atasco=True)
+    esperar_evento(proto4, "previo")
+    (proto4 / "respuesta.txt").write_text("forzar", encoding="utf-8")
+    progreso = esperar_evento(proto4, "progreso")
+    check("hijo paso atascado avisa el archivo y se queda",
+          progreso is not None and progreso.get("ruta")
+          and proc.poll() is None)
+    t0 = _time.monotonic()
+    sf.parar_hijo(proc)
+    proc.wait(timeout=10)
+    check("cancelar paso atascado es al instante",
+          _time.monotonic() - t0 < 5 and proc.poll() is not None)
+    proto5 = base / "proto-paso-saltando"
+    proc = sf.lanzar_hijo_paso(
+        1, origen_hijo, destino_hijo, proto5,
+        saltar=[origen_hijo / "IMG_0007.JPG"])
+    # Al saltar el único archivo queda nada que hacer o previo
+    # sin él; en cualquier caso responde y no se cuelga.
+    evento = esperar_evento(proto5, "aviso") or esperar_evento(
+        proto5, "previo")
+    if evento and evento.get("tipo") == "previo":
+        (proto5 / "respuesta.txt").write_text(
+            "forzar", encoding="utf-8")
+        evento = esperar_evento(proto5, "resultado")
+    proc.wait(timeout=20)
+    check("relanzar saltando el atascado responde",
+          evento is not None and proc.poll() is not None)
+    # La ventana nunca espera al hijo para salir/continuar/cancelar.
+    fuente_v141 = pathlib.Path(sf.__file__).read_text(encoding="utf-8")
+    check("salir del asistente no espera a la descarga",
+          "Cancelando la espera para salir" not in fuente_v141
+          and "salir_pendiente" in fuente_v141)
+    check("continuar del asistente no se bloquea descargando",
+          'if state["descargando"]:\n                return' not in
+          fuente_v141)
+    check("paso1 ofrece copiar forzando la descarga",
+          "Copiar forzando la descarga" in fuente_v141
+          and "Copiar solo las ya descargadas" in fuente_v141)
+    check("descarga y paso van en proceso hijo matable",
+          "lanzar_hijo_descarga" in fuente_v141
+          and "lanzar_hijo_paso" in fuente_v141
+          and "parar_hijo" in fuente_v141)
+
     print(f"\nCarpeta de prueba: {base}")
     if fallos:
         print(f"FALLOS ({len(fallos)}): {fallos}")
