@@ -1,4 +1,4 @@
-SACAR FOTOS DE iCLOUD 1.3.1
+SACAR FOTOS DE iCLOUD 1.4
 =========================
 
 Para qué sirve
@@ -127,45 +127,38 @@ sincroniza.
 
 Cómo se usa
 -----------
-Al abrir el programa sale una primera pantalla de preparación: te
-recuerda descargar iCloud desde Microsoft Store, iniciar sesión con
-la misma cuenta de Apple del iPhone, activar «Fotos de iCloud»,
-esperar a que descargue y conectar el disco externo. Solo pulsa «Ya
-lo he hecho, aceptar y entrar» cuando lo hayas hecho. Tiene botones
-para abrir Microsoft Store y la carpeta de iCloud. Si ya lo tienes
-hecho, marca «Ya lo tengo hecho, no volver a mostrar esta pantalla»
-y no saldrá más; puedes volver a verla cuando quieras con el botón
-«Preparación iCloud» de la ventana principal. Si ya tienes tus fotos en una carpeta, pulsa «Entrar igualmente»
-y elígela a mano como origen: la pantalla solo guía y nunca
-bloquea el Paso 1. Salir ahora en esa pantalla no toca nada. El programa nunca te pedirá tu contraseña de Apple.
+Al abrir sale un asistente corto, una cosa por ventana:
 
-1. Pulsa «1. Elegir carpeta de iCloud (origen)» y elige la carpeta
-   donde están las fotos. Si el programa encuentra tu carpeta
-   habitual de iCloud, ya vendrá puesta, y recuerda las últimas
-   carpetas que elegiste para la próxima vez. Solo guarda esas dos
-   rutas, nunca tu contraseña. Con el botón «Abrir carpeta de
-   iCloud» la abres en el Explorador cuando quieras.
-2. Pulsa «2. Elegir carpeta de destino» y elige la carpeta del disco
-   externo donde quieres guardarlas.
-3. Pulsa «Paso 1: Guardar ordenadas». Te dice cuántas fotos y vídeos
-   hay, cuánto ocupan y dónde van a ir. Si estás de acuerdo, acepta y
-   espera a que termine. Las fotos y los vídeos quedan copiados tal
-   cual, ordenados por año y mes junto a las fotos: 2024/2024-05,
-   etc. Los vídeos no se convierten en este paso. Lo que no tenga
-   fecha va a la carpeta «Sin fecha». Si antes te avisa de fotos
-   sin descargar, lo fácil es pulsar «Descargarlas por mí» en el
-   aviso y dejar que el programa lo marque y espere por ti; si se
-   atasca, sigue con las que ya están.
+1. Primera ventana: te pregunta si ya has descargado iCloud,
+   iniciado sesión con tu cuenta y activado «Fotos de iCloud».
+   En iCloud, activa «Fotos de iCloud» para que bajen tus fotos a
+   este ordenador. Si no lo tienes, pulsa «Abrir Microsoft
+   Store», hazlo y vuelve. Cuando esté, pulsa «Ya lo he hecho,
+   continuar». «Salir del programa» no toca nada. Nunca te
+   pedirá tu contraseña.
+2. Segunda ventana: tu carpeta de iCloud, ya puesta si el
+   programa la detecta o la recuerda. Solo elige otra si no es
+   esa. Si alguna foto aún no está descargada, pulsa
+   «Descárgalas por mí» y el programa la baja por ti. Es
+   opcional: si se atasca, pulsa «Seguir con las que ya están»
+   o «Cancelar espera». Marca «No volver a mostrar el
+   asistente» si quieres entrar directo la próxima vez; puedes
+   repetirlo con el botón «Asistente» de la ventana principal.
+   Después pulsa «Ya lo he hecho, continuar».
+3. Ventana principal: elige la carpeta de destino, por ejemplo
+   en un disco externo, y pulsa «Paso 1: Guardar ordenadas». Te
+   dice cuántas fotos y vídeos hay, cuánto ocupan y dónde van a
+   ir. Si estás de acuerdo, acepta y espera a que termine. Las
+   fotos y los vídeos quedan copiados tal cual, ordenados por
+   año y mes junto a las fotos: 2024/2024-05, etc. Los vídeos
+   no se convierten en este paso. Lo que no tenga fecha va a la
+   carpeta «Sin fecha».
 4. Pulsa «Paso 2: Convertir a JPG». Crea dentro del destino la
-   carpeta «Convertidas JPG» con todo ordenado igual, pero solo las
-   HEIC convertidas a JPG. Las demás fotos se copian tal cual y los
-   vídeos también: no se convierten ni se borran, se copian tal cual
-   a «Convertidas JPG» y se quedan también en las ordenadas del
-   Paso 1. Nada del Paso 1 se borra.
-
-Al final, tus fotos y vídeos listos para usar están en «Convertidas
-JPG». Las ordenadas del Paso 1 quedan como copia de seguridad con
-los originales tal cual.
+   carpeta «Convertidas JPG» con todo ordenado igual, pero solo
+   las HEIC convertidas a JPG. Las demás fotos se copian tal
+   cual y los vídeos también: no se convierten ni se borran, se
+   copian tal cual a «Convertidas JPG» y se quedan también en
+   las ordenadas del Paso 1. Nada del Paso 1 se borra.
 
 Y los vídeos, ¿qué?
 -------------------
