@@ -1178,24 +1178,18 @@ def main():
     # ocultaba (withdraw) mientras salía la preparación como ventana
     # hija suya: en Windows una ventana hija de una oculta puede
     # quedar invisible y parecer que el programa «no hace nada».
-    root.update_idletasks()
-    root.lift()
     origen_var, destino_var = tk.StringVar(), tk.StringVar()
     state = {"errors": [], "running": False, "descargando": False,
              "cancelar_descarga": None, "seguir_tras_descarga": False}
-    # Facilidades seguras: recordar las últimas carpetas y proponer
-    # la carpeta habitual de iCloud si existe. Solo rutas, nada de
-    # contraseñas. Si algo falla, se eligen a mano como siempre.
-    ultimo_origen, ultimo_destino = cargar_ultimas_carpetas()
-    carpeta_propuesta = ""
-    if ultimo_origen:
-        origen_var.set(ultimo_origen)
-    else:
-        carpeta_propuesta = proponer_carpeta_icloud()
-        if carpeta_propuesta:
-            origen_var.set(carpeta_propuesta)
-    if ultimo_destino:
-        destino_var.set(ultimo_destino)
+    # NADA de tocar carpetas antes de enseñar la ventana. La v1.0
+    # abría y la v1.1 dejó de abrir en un Windows real: lo único
+    # nuevo al arrancar era cargar las carpetas recordadas y probar
+    # con is_dir() las rutas habituales de iCloud, antes del
+    # mainloop. Si iCloud (o un disco externo recordado) tarda o se
+    # atasca al responder a esa comprobación, la ventana nunca
+    # llega a verse: exe que «no hace nada» y .py en ventana negra.
+    # Esas facilidades se buscan después, en segundo plano, con la
+    # ventana ya visible y usable; si se atascan, se elige a mano.
 
     frm = ttk.Frame(root, padding=14)
     frm.pack(fill="both", expand=True)
@@ -1278,13 +1272,39 @@ def main():
         log.insert("end", txt + "\n")
         log.see("end")
 
-    if carpeta_propuesta:
-        say("He encontrado tu carpeta habitual de iCloud y la he "
-            f"puesto como origen:\n{carpeta_propuesta}\n"
-            "Si no es esa, cámbiala con el botón 1.")
-    elif ultimo_origen or ultimo_destino:
-        say("He puesto las últimas carpetas que elegiste. "
-            "Cámbialas con los botones 1 y 2 si quieres otras.")
+    def buscar_carpetas_en_segundo_plano():
+        """Recordadas/propuesta de iCloud, sin bloquear la ventana.
+
+        Toca el disco y carpetas de nube: puede tardar o atascarse
+        en algún equipo, así que va en un hilo aparte y solo rellena
+        lo que la persona no haya elegido ya a mano.
+        """
+        def trabajar():
+            try:
+                ultimo_origen, ultimo_destino = cargar_ultimas_carpetas()
+                propuesta = ("" if ultimo_origen
+                             else proponer_carpeta_icloud())
+            except Exception:
+                return
+            def aplicar():
+                if ultimo_origen and not origen_var.get().strip():
+                    origen_var.set(ultimo_origen)
+                elif propuesta and not origen_var.get().strip():
+                    origen_var.set(propuesta)
+                    say("He encontrado tu carpeta habitual de iCloud "
+                        f"y la he puesto como origen:\n{propuesta}\n"
+                        "Si no es esa, cámbiala con el botón 1.")
+                if ultimo_destino and not destino_var.get().strip():
+                    destino_var.set(ultimo_destino)
+                if (ultimo_origen or ultimo_destino) and not propuesta:
+                    say("He puesto las últimas carpetas que elegiste. "
+                        "Cámbialas con los botones 1 y 2 si quieres "
+                        "otras.")
+            try:
+                root.after(0, aplicar)
+            except Exception:
+                pass
+        threading.Thread(target=trabajar, daemon=True).start()
 
     def abrir_carpeta(ruta, titulo):
         if ruta and Path(ruta).exists():
@@ -1304,14 +1324,9 @@ def main():
             status.configure(
                 text="Carpeta de iCloud abierta en el Explorador.")
             return
-        propuesta = proponer_carpeta_icloud()
-        if propuesta and propuesta != o:
-            origen_var.set(propuesta)
-            guardar_ultimas_carpetas(propuesta, destino_var.get().strip())
-            say("He puesto tu carpeta habitual de iCloud como "
-                f"origen:\n{propuesta}")
-            if abrir_carpeta(propuesta, "Abrir carpeta de iCloud"):
-                return
+        # Sin probar rutas de iCloud aquí: esa comprobación puede
+        # atascarse en algún equipo y congelar la ventana. La
+        # propuesta ya se busca en segundo plano al abrir.
         messagebox.showinfo(
             "Abrir carpeta de iCloud",
             "Todavía no hay carpeta de iCloud que abrir.\n\n"
@@ -1353,9 +1368,9 @@ def main():
         except Exception:
             pass
         dlg.grab_set()
+        # Solo el texto ya puesto como origen, sin tocar el disco:
+        # probar la carpeta de iCloud aquí podría atascar el diálogo.
         carpeta = origen_var.get().strip()
-        if not carpeta or not Path(carpeta).is_dir():
-            carpeta = proponer_carpeta_icloud()
         ttk.Label(dlg, text="Primero, prepara iCloud",
                   font=("Segoe UI", 15, "bold")).pack(
                       padx=16, pady=(14, 6), anchor="w")
@@ -1820,12 +1835,15 @@ def main():
 
     paso1_btn.configure(command=lambda: ejecutar(1))
     paso2_btn.configure(command=lambda: ejecutar(2))
+    # Ventana visible y usable antes que nada que toque disco/nube.
     root.update_idletasks()
+    root.update()
     root.lift()
     try:
         root.focus_force()
     except Exception:
         pass
+    root.after(150, buscar_carpetas_en_segundo_plano)
     if mostrar_preparacion_al_abrir():
         if not mostrar_preparacion(inicial=True):
             root.destroy()
