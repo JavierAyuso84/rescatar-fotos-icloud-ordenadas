@@ -1,4 +1,4 @@
-# Sacar fotos de iCloud 1.3.1
+# Sacar fotos de iCloud 1.4
 
 Programa sencillo para Windows que saca las fotos y los vídeos de tu carpeta de iCloud, los deja ordenados por fecha en otra carpeta (por ejemplo un disco externo) y convierte las fotos HEIC del iPhone a JPG, que se abren en cualquier sitio.
 
@@ -70,13 +70,12 @@ Mientras este programa copia, no cierres iCloud, no cierres sesión y no descone
 
 ## Cómo se usa
 
-Al abrir el programa sale una primera pantalla de preparación: te recuerda descargar iCloud desde Microsoft Store, iniciar sesión con la misma cuenta de Apple del iPhone, activar «Fotos de iCloud», esperar a que descargue y conectar el disco externo. Solo pulsa «Ya lo he hecho, aceptar y entrar» cuando lo hayas hecho. Tiene botones para abrir Microsoft Store y la carpeta de iCloud. Si ya lo tienes hecho, marca «Ya lo tengo hecho, no volver a mostrar esta pantalla» y no saldrá más; puedes volver a verla cuando quieras con el botón «Preparación iCloud» de la ventana principal. Si ya tienes tus fotos en una carpeta, pulsa «Entrar igualmente» y elígela a mano como origen: la pantalla solo guía y nunca bloquea el Paso 1. Salir ahora en esa pantalla no toca nada. El programa nunca te pedirá tu contraseña de Apple.
+Al abrir sale un asistente corto, una cosa por ventana:
 
-1. Pulsa «1. Elegir carpeta de iCloud (origen)» y elige la carpeta donde están las fotos. Si encuentra tu carpeta habitual de iCloud, ya vendrá puesta; y recuerda las últimas carpetas que elegiste para la próxima vez. Con el botón «Abrir carpeta de iCloud» la abres en el Explorador cuando quieras.
-2. Pulsa «2. Elegir carpeta de destino» y elige la carpeta del disco externo donde quieres guardarlas.
-3. Si quieres, pulsa antes el botón opcional «Descargarlas por mí» para que el programa marque «Mantener siempre en este dispositivo» y espere a que iCloud descargue las fotos a este ordenador. No es obligatorio: si se atasca, sigue con las que ya están.
-4. Pulsa «Paso 1: Guardar ordenadas». Te dice cuántas fotos y vídeos hay, cuánto ocupan y dónde van a ir. Si estás de acuerdo, acepta y espera a que termine.
-5. Pulsa «Paso 2: Convertir a JPG» y espera a que termine.
+1. Primera ventana: te pregunta si ya has descargado iCloud, iniciado sesión con tu cuenta y activado «Fotos de iCloud» (en iCloud, activa «Fotos de iCloud» para que bajen tus fotos a este ordenador). Si no, pulsa «Abrir Microsoft Store», hazlo y vuelve. Cuando esté, «Ya lo he hecho, continuar». «Salir del programa» no toca nada. Nunca te pedirá tu contraseña.
+2. Segunda ventana: tu carpeta de iCloud, ya puesta si el programa la detecta o la recuerda; solo elige otra si no es esa. Si alguna foto aún no está descargada, «Descárgalas por mí» la baja por ti (opcional, con «Seguir con las que ya están» y «Cancelar espera» si se atasca). Marca «No volver a mostrar el asistente» si quieres entrar directo la próxima vez; puedes repetirlo con el botón «Asistente» de la ventana principal. Después, «Ya lo he hecho, continuar».
+3. Ventana principal: elige la carpeta de destino, por ejemplo en un disco externo, y pulsa «Paso 1: Guardar ordenadas». Te dice cuántas fotos y vídeos hay, cuánto ocupan y dónde van a ir. Si estás de acuerdo, acepta y espera a que termine.
+4. Pulsa «Paso 2: Convertir a JPG» y espera a que termine. Crea «Convertidas JPG» con todo ordenado y solo las HEIC convertidas; los vídeos se copian tal cual.
 
 ## Ejecutar desde el código
 
