@@ -1,4 +1,4 @@
-"""Sacar fotos de iCloud 1.3.1
+"""Sacar fotos de iCloud 1.4
 
 Programa sencillo en dos pasos, pensado para quien no controla mucho
 de informática:
@@ -25,11 +25,13 @@ o cancelar la espera sin tocar nada si se atasca o no funciona.
 También se puede abrir la carpeta para marcarlo a mano o seguir
 igualmente.
 
-Al abrir muestra una primera pantalla de preparación para descargar
-iCloud para Windows, iniciar sesión y activar «Fotos de iCloud», y
-solo entra cuando el usuario acepta que ya lo ha hecho. Se puede
-marcar «no volver a mostrar» y volver a verla desde la ventana
-principal. No puede instalar iCloud, iniciar sesión con la cuenta
+Al abrir muestra un asistente corto en dos ventanas: primero si ya
+has descargado iCloud, iniciado sesión y activado «Fotos de
+iCloud»; después tu carpeta de iCloud, ya propuesta si se detecta,
+con la opción «Descárgalas por mí». Luego va a la ventana principal
+con la carpeta de destino y los botones Paso 1 y Paso 2. Se puede
+marcar «No volver a mostrar el asistente» y repetirlo con el botón
+«Asistente». No puede instalar iCloud, iniciar sesión con la cuenta
 de Apple ni activar «Fotos de iCloud» por ti, y nunca pide tu
 contraseña.
 
@@ -57,30 +59,28 @@ import time
 from datetime import datetime, timedelta
 from pathlib import Path
 
-VERSION = "1.3.1"
+VERSION = "1.4"
 CARPETA_CONVERTIDAS = "Convertidas JPG"
 # Enlaces oficiales para preparar iCloud en Windows. El programa solo
 # los abre; nunca pide la contraseña de Apple ni inicia sesión.
 URL_ICLOUD_MICROSOFT_STORE = "ms-windows-store://pdp/?ProductId=9PKTQ5699M62"
 URL_ICLOUD_WINDOWS = "https://support.apple.com/es-es/103232"
-TEXTO_PREPARACION_ICLOUD = (
-    "Antes de empezar, prepara iCloud en este ordenador:\n\n"
-    "1. Descarga e instala «iCloud» desde Microsoft Store, "
-    "si no lo tienes.\n"
-    "2. Abre iCloud e inicia sesión con la misma cuenta de "
-    "Apple del iPhone.\n"
-    "3. Activa «Fotos de iCloud».\n"
-    "4. Espera a que descargue las fotos y vídeos. Si te cuesta "
-    "lo de «Mantener siempre en este dispositivo», no hace falta "
-    "que lo hagas a mano: entra y pulsa el botón opcional "
-    "«Descargarlas por mí» y el programa lo marca por ti. Si se "
-    "atasca, puedes seguir igualmente con las ya descargadas.\n"
-    "5. Conecta el disco externo donde guardarás la copia.\n\n"
-    "Solo pulsa «Ya lo he hecho, aceptar y entrar» cuando "
-    "lo hayas hecho. Si ya tienes tus fotos en una carpeta, "
-    "pulsa «Entrar igualmente» y elígela a mano como origen. "
-    "Esta pantalla solo guía: nunca te bloquea. Este programa "
-    "nunca te pedirá tu contraseña de Apple."
+# Asistente corto en dos ventanas (v1.4): una cosa por ventana y
+# poco texto. La primera no lleva botón de abrir la carpeta de
+# iCloud: si aún no está o no se detecta, ese botón no vale para
+# nada y solo confunde.
+TEXTO_ASISTENTE_1 = (
+    "En iCloud, activa «Fotos de iCloud» para que bajen tus fotos "
+    "a este ordenador.\n\n"
+    "Si no lo tienes, descárgalo, inicia sesión con la misma "
+    "cuenta del iPhone, actívalo y vuelve aquí.\n"
+    "Nunca te pediré tu contraseña."
+)
+TEXTO_ASISTENTE_2 = (
+    "Esta es tu carpeta de iCloud. Si no es, elige otra.\n\n"
+    "Si alguna foto aún no está descargada, pulsa «Descárgalas "
+    "por mí» y el programa la baja por ti. Es opcional: si se "
+    "atasca, sigue con las ya descargadas."
 )
 CONVERT = {"heic", "heif"}
 # Cualquier foto habitual entra. En el paso 1 todo se copia tal cual;
@@ -511,28 +511,23 @@ def guardar_ultimas_carpetas(origen, destino):
         {"origen": origen or "", "destino": destino or ""})
 
 
-def mostrar_preparacion_al_abrir():
-    """True si toca enseñar la primera pantalla de preparación."""
+def mostrar_asistente_al_abrir():
+    """True si toca enseñar el asistente al abrir.
+
+    Se reutiliza la clave de la antigua pantalla de preparación,
+    para que quien ya marcó no volver a verla entre directo.
+    """
     return not bool(cargar_config().get("no_mostrar_preparacion"))
 
 
-def guardar_no_mostrar_preparacion(no_mostrar):
+def guardar_no_mostrar_asistente(no_mostrar):
     return guardar_config(
         {"no_mostrar_preparacion": bool(no_mostrar)})
 
 
-def texto_preparacion(carpeta_icloud=""):
-    """Texto de la primera pantalla, con buena señal si ya hay carpeta."""
-    if carpeta_icloud:
-        return (TEXTO_PREPARACION_ICLOUD + "\n\n"
-                "Buena señal: ya he encontrado tu carpeta de iCloud:\n"
-                f"{carpeta_icloud}\n"
-                "Aun así, confirma que has iniciado sesión y que "
-                "«Fotos de iCloud» está activado antes de aceptar.")
-    return (TEXTO_PREPARACION_ICLOUD + "\n\n"
-            "Todavía no he encontrado la carpeta habitual de iCloud. "
-            "Puede ser normal si aún no lo has instalado o no ha "
-            "terminado de descargar.")
+# Nombres antiguos, por si algo los usa.
+mostrar_preparacion_al_abrir = mostrar_asistente_al_abrir
+guardar_no_mostrar_preparacion = guardar_no_mostrar_asistente
 
 
 def carpetas_icloud_habituales(home=None):
@@ -1180,7 +1175,8 @@ def main():
     # quedar invisible y parecer que el programa «no hace nada».
     origen_var, destino_var = tk.StringVar(), tk.StringVar()
     state = {"errors": [], "running": False, "descargando": False,
-             "cancelar_descarga": None, "seguir_tras_descarga": False}
+             "cancelar_descarga": None, "seguir_tras_descarga": False,
+             "parar_descarga": None}
     # NADA de tocar carpetas antes de enseñar la ventana. La v1.0
     # abría y la v1.1 dejó de abrir en un Windows real: lo único
     # nuevo al arrancar era cargar las carpetas recordadas y probar
@@ -1199,22 +1195,9 @@ def main():
               font=("Segoe UI", 15, "bold")).grid(
         row=0, column=0, sticky="w", pady=(0, 6))
     ttk.Label(frm, wraplength=660, text=(
-        "1. Elige la carpeta de iCloud donde están las fotos y vídeos.\n"
-        "2. Elige la carpeta de destino, por ejemplo en un disco externo.\n"
-        "3. Pulsa «Paso 1» y espera a que termine: copia las fotos y "
-        "los vídeos ordenados por fecha, sin convertir nada y sin "
-        "tocar los originales.\n"
-        "4. Pulsa «Paso 2»: crea la carpeta «Convertidas JPG» con todo "
-        "ordenado y solo las HEIC convertidas a JPG. Los vídeos se "
-        "copian tal cual, sin convertir.\n"
-        "Este programa nunca borra fotos ni vídeos de iCloud ni de la "
-        "carpeta de origen. Antes del Paso 1 te avisará si detecta "
-        "fotos o vídeos sin descargar; con el botón opcional "
-        "«Descargarlas por mí» el programa marca «Mantener siempre "
-        "en este dispositivo» por ti y espera a que iCloud las baje. "
-        "Si se atasca, puedes seguir con las ya descargadas. Si "
-        "necesitas repasar la preparación de iCloud, pulsa "
-        "«Preparación iCloud» abajo."
+        "Elige la carpeta de destino y pulsa «Paso 1». Después, "
+        "«Paso 2» crea «Convertidas JPG».\n"
+        "Nunca se borra nada de iCloud ni del origen."
     )).grid(row=1, column=0, sticky="w", pady=(0, 10))
 
     def fila(r, texto_boton, var):
@@ -1251,7 +1234,10 @@ def main():
 
     btns = ttk.Frame(frm)
     btns.grid(row=10, column=0, sticky="w")
-    open_origen_btn = ttk.Button(btns, text="Abrir carpeta de iCloud")
+    # Solo vale si hay carpeta elegida o detectada; si no, apagado
+    # para que no confunda como en la antigua primera pantalla.
+    open_origen_btn = ttk.Button(btns, text="Abrir carpeta de iCloud",
+                                 state="disabled")
     open_origen_btn.pack(side="left")
     open_btn = ttk.Button(btns, text="Abrir carpeta de destino",
                           state="disabled")
@@ -1259,7 +1245,7 @@ def main():
     copy_btn = ttk.Button(btns, text="Copiar lista de errores",
                           state="disabled")
     copy_btn.pack(side="left")
-    prep_btn = ttk.Button(btns, text="Preparación iCloud")
+    prep_btn = ttk.Button(btns, text="Asistente")
     prep_btn.pack(side="left", padx=6)
     seguir_descarga_btn = ttk.Button(
         btns, text="Seguir con las que ya están", state="disabled")
@@ -1335,6 +1321,11 @@ def main():
 
     open_origen_btn.configure(command=abrir_origen)
 
+    def _refrescar_abrir_origen(*_args):
+        open_origen_btn.configure(
+            state="normal" if origen_var.get().strip() else "disabled")
+    origen_var.trace_add("write", _refrescar_abrir_origen)
+
     def abrir_microsoft_store():
         """Abre la ficha oficial de iCloud; si falla, la ayuda de Apple."""
         for url in (URL_ICLOUD_MICROSOFT_STORE, URL_ICLOUD_WINDOWS):
@@ -1351,71 +1342,220 @@ def main():
             "No se pudo abrir solo. Abre Microsoft Store, busca "
             "«iCloud» e instálalo. Después vuelve aquí.")
 
-    def mostrar_preparacion(inicial=False):
-        """Primera pantalla de preparación. True si acepta entrar.
+    def mostrar_asistente(inicial=False):
+        """Asistente corto en dos ventanas. True si va a la principal.
 
-        No pide contraseña ni comprueba credenciales: solo recuerda
-        los pasos y espera a que la persona confirme que ya están.
-        Salir/Ahora no no toca nada.
+        Ventana 1: ¿iCloud descargado, sesión iniciada y «Fotos de
+        iCloud» activado? Sin botón de abrir la carpeta: si aún no
+        está, no vale para nada. Ventana 2: carpeta de iCloud, ya
+        propuesta si la búsqueda en segundo plano la ha encontrado,
+        con «Descárgalas por mí» opcional. Salir siempre, sin tocar
+        nada. Nunca pide la contraseña de Apple.
         """
         resultado = {"entrar": False}
-        dlg = tk.Toplevel(root)
-        dlg.title("Preparación de iCloud")
-        dlg.transient(root)
-        dlg.lift()
-        try:
-            dlg.focus_force()
-        except Exception:
-            pass
-        dlg.grab_set()
-        # Solo el texto ya puesto como origen, sin tocar el disco:
-        # probar la carpeta de iCloud aquí podría atascar el diálogo.
-        carpeta = origen_var.get().strip()
-        ttk.Label(dlg, text="Primero, prepara iCloud",
-                  font=("Segoe UI", 15, "bold")).pack(
-                      padx=16, pady=(14, 6), anchor="w")
-        ttk.Label(dlg, text=texto_preparacion(carpeta),
-                  wraplength=600, justify="left").pack(
-                      padx=16, pady=(0, 10), anchor="w")
-        no_mostrar_var = tk.BooleanVar(
-            value=not mostrar_preparacion_al_abrir())
-        ttk.Checkbutton(
-            dlg, variable=no_mostrar_var,
-            text="Ya lo tengo hecho, no volver a mostrar esta pantalla"
-        ).pack(padx=16, pady=(0, 10), anchor="w")
-        fila1 = ttk.Frame(dlg)
-        fila1.pack(padx=16, pady=(0, 8), anchor="w")
-        ttk.Button(fila1, text="Abrir Microsoft Store",
+
+        def ventana(titulo):
+            dlg = tk.Toplevel(root)
+            dlg.title(titulo)
+            dlg.transient(root)
+            dlg.lift()
+            try:
+                dlg.focus_force()
+            except Exception:
+                pass
+            dlg.grab_set()
+            return dlg
+
+        # --- Ventana 1: preparar iCloud ---
+        dlg = ventana("Asistente: primero iCloud")
+        ttk.Label(dlg, wraplength=520, justify="left",
+                  font=("Segoe UI", 13, "bold"), text=(
+                      "¿Ya has descargado iCloud, iniciado sesión "
+                      "con tu cuenta y activado «Fotos de iCloud»?")
+                  ).pack(padx=16, pady=(14, 8), anchor="w")
+        ttk.Label(dlg, text=TEXTO_ASISTENTE_1, wraplength=520,
+                  justify="left").pack(padx=16, pady=(0, 12),
+                                        anchor="w")
+        fila = ttk.Frame(dlg)
+        fila.pack(padx=16, pady=(0, 14), anchor="w")
+        paso = {"seguir": False}
+
+        def continuar_1():
+            paso["seguir"] = True
+            dlg.destroy()
+
+        def salir_1():
+            paso["seguir"] = False
+            dlg.destroy()
+
+        ttk.Button(fila, text="Abrir Microsoft Store",
                    command=abrir_microsoft_store).pack(
                        side="left", ipadx=8, ipady=6)
-        ttk.Button(fila1, text="Abrir carpeta de iCloud",
-                   command=abrir_origen).pack(
-                       side="left", padx=8, ipadx=8, ipady=6)
-        fila2 = ttk.Frame(dlg)
-        fila2.pack(padx=16, pady=(0, 14), anchor="w")
-
-        def aceptar():
-            guardar_no_mostrar_preparacion(no_mostrar_var.get())
-            resultado["entrar"] = True
-            dlg.destroy()
-
-        def salir():
-            resultado["entrar"] = False
-            dlg.destroy()
-
-        ttk.Button(fila2, text="Ya lo he hecho, aceptar y entrar",
-                   command=aceptar).pack(side="left", ipadx=10, ipady=8)
-        ttk.Button(fila2, text="Entrar igualmente",
-                   command=aceptar).pack(
-                       side="left", padx=8, ipadx=8, ipady=6)
-        ttk.Button(fila2, text="Salir ahora" if inicial else "Ahora no",
-                   command=salir).pack(
-                       side="left", padx=8, ipadx=8, ipady=6)
-        dlg.protocol("WM_DELETE_WINDOW", salir)
+        ttk.Button(fila, text="Ya lo he hecho, continuar",
+                   command=continuar_1).pack(
+                       side="left", padx=8, ipadx=10, ipady=8)
+        ttk.Button(fila, text="Salir del programa",
+                   command=salir_1).pack(
+                       side="left", ipadx=8, ipady=6)
+        dlg.protocol("WM_DELETE_WINDOW", salir_1)
         dlg.wait_window()
+        if not paso["seguir"]:
+            return False
+
+        # --- Ventana 2: carpeta de iCloud y descarga opcional ---
+        dlg2 = ventana("Asistente: tu carpeta de iCloud")
+        ttk.Label(dlg2, text="Tu carpeta de iCloud",
+                  font=("Segoe UI", 13, "bold")).pack(
+                      padx=16, pady=(14, 8), anchor="w")
+        ttk.Label(dlg2, text=TEXTO_ASISTENTE_2, wraplength=520,
+                  justify="left").pack(padx=16, pady=(0, 10),
+                                        anchor="w")
+        # La carpeta propuesta o recordada ya viene en origen_var
+        # (buscada en segundo plano, sin atascar el arranque). Solo
+        # hay que elegir a mano si no viene o se quiere otra.
+        ttk.Entry(dlg2, textvariable=origen_var, width=72).pack(
+            padx=16, fill="x", pady=(0, 6))
+        progreso = ttk.Label(dlg2, text="", wraplength=520,
+                             justify="left")
+        progreso.pack(padx=16, pady=(0, 6), anchor="w")
+        no_mostrar_var = tk.BooleanVar(
+            value=not mostrar_asistente_al_abrir())
+        ttk.Checkbutton(
+            dlg2, variable=no_mostrar_var,
+            text="No volver a mostrar el asistente"
+        ).pack(padx=16, pady=(0, 10), anchor="w")
+        fila_elegir = ttk.Frame(dlg2)
+        fila_elegir.pack(padx=16, pady=(0, 8), anchor="w")
+        fila = ttk.Frame(dlg2)
+        fila.pack(padx=16, pady=(0, 8), anchor="w")
+        fila_espera = ttk.Frame(dlg2)
+        fila_espera.pack(padx=16, pady=(0, 14), anchor="w")
+        salir_pendiente = {"si": False}
+
+        def cerrar(entrar):
+            guardar_no_mostrar_asistente(no_mostrar_var.get())
+            if origen_var.get().strip():
+                guardar_ultimas_carpetas(
+                    origen_var.get().strip(),
+                    destino_var.get().strip())
+            resultado["entrar"] = entrar
+            dlg2.destroy()
+
+        def elegir_carpeta():
+            elegida = filedialog.askdirectory() or origen_var.get()
+            origen_var.set(elegida)
+            if elegida.strip():
+                guardar_ultimas_carpetas(
+                    elegida.strip(), destino_var.get().strip())
+
+        def carpeta_valida():
+            origen = origen_var.get().strip()
+            if origen:
+                return True
+            messagebox.showwarning(
+                "Falta la carpeta",
+                "Elige primero tu carpeta de iCloud con el botón "
+                "«Elegir carpeta». La habitual es "
+                "Imágenes\\iCloud Photos\\Downloads.")
+            return False
+
+        def continuar_2():
+            if state["descargando"]:
+                return
+            if carpeta_valida():
+                cerrar(True)
+
+        def salir_2():
+            if state["descargando"]:
+                # Salir siempre: se cancela la espera y, al parar,
+                # se sale del programa sin tocar nada.
+                salir_pendiente["si"] = True
+                progreso.configure(
+                    text="Cancelando la espera para salir…")
+                parar = state.get("parar_descarga")
+                if parar:
+                    parar(False)
+                return
+            cerrar(False)
+
+        def al_progresar(quedan, total):
+            if quedan is None:
+                progreso.configure(text="Parando la espera…")
+            else:
+                progreso.configure(text=(
+                    f"Descargando tus fotos, quedan {quedan} de "
+                    f"{total}, no cierres iCloud."))
+
+        def al_terminar_descarga(res, seguir):
+            seguir_btn.configure(state="disabled")
+            cancelar_btn.configure(state="disabled")
+            descargar_2_btn.configure(state="normal")
+            continuar_btn.configure(state="normal")
+            elegir_btn.configure(state="normal")
+            if salir_pendiente["si"]:
+                cerrar(False)
+            elif seguir or res.get("estado") in (
+                    "descargadas", "ya_descargadas"):
+                # Ya descargadas, o ha pedido seguir con las que
+                # están: a la ventana principal.
+                cerrar(True)
+            else:
+                # Atascada, cancelada o parcial: se queda aquí con
+                # el resumen y puede continuar o reintentar.
+                progreso.configure(text=resumen_descarga(res))
+
+        def descargar_2():
+            if not carpeta_valida():
+                return
+            progreso.configure(
+                text="Mirando qué falta por descargar…")
+            if iniciar_descarga(al_terminar=al_terminar_descarga,
+                                al_progresar=al_progresar):
+                seguir_btn.configure(state="normal")
+                cancelar_btn.configure(state="normal")
+                descargar_2_btn.configure(state="disabled")
+                continuar_btn.configure(state="disabled")
+                elegir_btn.configure(state="disabled")
+            else:
+                progreso.configure(text="")
+
+        def parar_desde_asistente(seguir):
+            parar = state.get("parar_descarga")
+            if parar:
+                parar(seguir)
+
+        elegir_btn = ttk.Button(fila_elegir, text="Elegir carpeta",
+                                command=elegir_carpeta)
+        elegir_btn.pack(side="left", ipadx=8, ipady=6)
+        continuar_btn = ttk.Button(
+            fila, text="Ya lo he hecho, continuar",
+            command=continuar_2)
+        continuar_btn.pack(side="left", ipadx=10, ipady=8)
+        descargar_2_btn = ttk.Button(
+            fila, text="Descárgalas por mí", command=descargar_2)
+        descargar_2_btn.pack(side="left", padx=8, ipadx=8, ipady=6)
+        ttk.Button(fila, text="Salir del programa",
+                   command=salir_2).pack(side="left", ipadx=8, ipady=6)
+        seguir_btn = ttk.Button(
+            fila_espera, text="Seguir con las que ya están",
+            state="disabled",
+            command=lambda: parar_desde_asistente(True))
+        seguir_btn.pack(side="left", ipadx=8, ipady=6)
+        cancelar_btn = ttk.Button(
+            fila_espera, text="Cancelar espera", state="disabled",
+            command=lambda: parar_desde_asistente(False))
+        cancelar_btn.pack(side="left", padx=8, ipadx=8, ipady=6)
+        dlg2.protocol("WM_DELETE_WINDOW", salir_2)
+        dlg2.wait_window()
         return resultado["entrar"]
 
-    prep_btn.configure(command=lambda: mostrar_preparacion(False))
+    def abrir_asistente():
+        if not mostrar_asistente(False):
+            root.destroy()
+            return
+        root.lift()
+
+    prep_btn.configure(command=abrir_asistente)
 
     def abrir_destino():
         d = destino_var.get().strip()
@@ -1485,16 +1625,21 @@ def main():
         dlg.wait_window()
         return resultado["opcion"]
 
-    def iniciar_descarga(despues_paso1=False):
+    def iniciar_descarga(despues_paso1=False, al_terminar=None,
+                         al_progresar=None):
         """«Descargarlas por mí»: opcional, con salidas siempre.
 
         Marca «Mantener siempre en este dispositivo» y espera
         mirando cuántas quedan. «Seguir con las que ya están» y
         «Cancelar espera» están activos durante toda la espera; si
         se atasca o no funciona, el Paso 1 sigue pudiendo hacerse.
+        Desde el asistente, `al_terminar(resultado, seguir)` decide
+        si se va a la ventana principal o se queda en el asistente,
+        y `al_progresar(quedan, total)` enseña el progreso allí.
+        Devuelve True si la descarga ha arrancado.
         """
         if state["running"] or state["descargando"]:
-            return
+            return False
         origen = origen_var.get().strip()
         destino = destino_var.get().strip()
         if not origen or not Path(origen).is_dir():
@@ -1504,7 +1649,7 @@ def main():
                 "Pulsa «1. Elegir carpeta de iCloud» y elige la "
                 "carpeta donde están las fotos. Después, si quieres, "
                 "pulsa «Descargarlas por mí».")
-            return
+            return False
         guardar_ultimas_carpetas(origen, destino)
         set_running(True)
         state["descargando"] = True
@@ -1516,11 +1661,17 @@ def main():
 
         def parar(seguir):
             state["seguir_tras_descarga"] = seguir
+            if al_progresar:
+                try:
+                    al_progresar(None, None)
+                except Exception:
+                    pass
             cancelar.set()
             status.configure(text=(
                 "Vale, paro la espera y sigo con las que ya están…"
                 if seguir else "Cancelando la espera…"))
 
+        state["parar_descarga"] = parar
         seguir_descarga_btn.configure(
             state="normal", command=lambda: parar(True))
         cancelar_espera_btn.configure(
@@ -1529,6 +1680,7 @@ def main():
         def terminar(resultado):
             state["descargando"] = False
             state["cancelar_descarga"] = None
+            state["parar_descarga"] = None
             seguir_descarga_btn.configure(state="disabled")
             cancelar_espera_btn.configure(state="disabled")
             set_running(False)
@@ -1542,7 +1694,10 @@ def main():
             say("")
             status.configure(text="Descarga terminada." if not faltan
                              else "Quedan fotos por descargar.")
-            if state["seguir_tras_descarga"] or (
+            if al_terminar is not None:
+                al_terminar(resultado,
+                            bool(state["seguir_tras_descarga"]))
+            elif state["seguir_tras_descarga"] or (
                     despues_paso1 and resultado.get("estado") in (
                         "descargadas", "descargadas_parcial",
                         "ya_descargadas")):
@@ -1625,15 +1780,19 @@ def main():
 
                 def prog(quedan, total):
                     hechas = total - quedan
-                    root.after(0, lambda quedan=quedan, total=total,
-                               hechas=hechas: (
+
+                    def pintar(quedan=quedan, total=total,
+                               hechas=hechas):
                         bar.configure(
-                            value=100 * hechas / total if total else 100),
+                            value=100 * hechas / total if total else 100)
                         status.configure(text=(
                             f"Descargando tus fotos, quedan {quedan} "
                             f"de {total}, no cierres iCloud. Puedes "
                             "seguir con las que ya están o cancelar "
-                            "la espera."))))
+                            "la espera."))
+                        if al_progresar:
+                            al_progresar(quedan, total)
+                    root.after(0, pintar)
                 resultado = descargar_por_mi(
                     origen, exclude=[destino] if destino else [],
                     progress=prog, cancelado=cancelar.is_set,
@@ -1646,6 +1805,7 @@ def main():
             root.after(0, lambda: terminar(resultado))
 
         threading.Thread(target=trabajar, daemon=True).start()
+        return True
 
     descargar_btn.configure(command=lambda: iniciar_descarga(False))
 
@@ -1844,8 +2004,8 @@ def main():
     except Exception:
         pass
     root.after(150, buscar_carpetas_en_segundo_plano)
-    if mostrar_preparacion_al_abrir():
-        if not mostrar_preparacion(inicial=True):
+    if mostrar_asistente_al_abrir():
+        if not mostrar_asistente(inicial=True):
             root.destroy()
             return
         root.lift()
