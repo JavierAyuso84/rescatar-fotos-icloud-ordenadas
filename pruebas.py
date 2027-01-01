@@ -45,6 +45,7 @@ def main():
     (origen / "corrupta.heic").write_bytes(b"esto no es un heic")
     (origen / "notas.txt").write_text("ignorar")
     heic_real = False
+    sf.cargar_pil()  # registra HEIF, como al convertir de verdad
     try:
         Image.new("RGB", (40, 30), (10, 100, 200)).save(
             origen / "IMG_20240615_100000.HEIC", format="HEIF")
@@ -361,6 +362,39 @@ def main():
               res_ya["estado"] == "ya_descargadas" and not marcados)
     finally:
         sf.windows_file_attributes = orig_attrs2
+
+    # --- v1.3.1: arranque que no falla en silencio ---
+    # Pillow/HEIC y cldapi no se cargan al importar ni al abrir:
+    # solo cuando hacen falta o al pulsar «Descargarlas por mí».
+    import subprocess
+    codigo = (
+        "import sys; sys.path.insert(0, r'%s'); import SacarFotos as sf;"
+        "assert sf.PIL_OK is None, sf.PIL_OK;"
+        "assert 'PIL' not in sys.modules;"
+        "assert 'pillow_heif' not in sys.modules;"
+        "assert 'ctypes' not in sys.modules;"
+        "print('arranque ligero ok')" % str(base))
+    r = subprocess.run([sys.executable, "-c", codigo],
+                       capture_output=True, text=True)
+    check("al importar no se carga Pillow ni HEIC ni ctypes",
+          r.returncode == 0 and "arranque ligero" in r.stdout)
+    check("cargar_pil carga al usarse y recuerda el resultado",
+          sf.cargar_pil() in (True, False)
+          and sf.PIL_OK is not None)
+    # ultimo_error.txt: se escribe donde se le diga y no lanza.
+    carpeta_error = base / "errores"
+    carpeta_error.mkdir()
+    orig_carpeta = sf._carpeta_del_programa
+    try:
+        sf._carpeta_del_programa = lambda: carpeta_error
+        ruta_error = sf.guardar_ultimo_error("detalle de prueba")
+    finally:
+        sf._carpeta_del_programa = orig_carpeta
+    check("ultimo_error.txt se deja junto al programa",
+          ruta_error == str(carpeta_error / "ultimo_error.txt")
+          and "detalle de prueba" in
+          (carpeta_error / "ultimo_error.txt").read_text(
+              encoding="utf-8"))
 
     print(f"\nCarpeta de prueba: {base}")
     if fallos:
