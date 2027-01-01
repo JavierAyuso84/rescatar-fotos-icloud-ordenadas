@@ -39,6 +39,17 @@ jobs:
       - name: Compilar ejecutable
         run: python -m PyInstaller --clean --noconfirm --onefile --windowed --collect-all pillow_heif --name SacarFotosICloud SacarFotos.py
 
+      # El .exe compilado tiene que abrir de verdad en Windows, no
+      # solo compilar: crea y cierra su ventana. Si falla, queda
+      # ultimo_error.txt y este paso sale en rojo.
+      - name: Probar que el ejecutable abre
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath dist/SacarFotosICloud.exe -ArgumentList '--comprobar-arranque' -Wait -PassThru
+          if (Test-Path ultimo_error.txt) { Get-Content ultimo_error.txt }
+          if ($p.ExitCode -ne 0) { throw "El ejecutable no abrió (código $($p.ExitCode))" }
+          Write-Host "El ejecutable abre bien."
+
       - name: Subir ejecutable como artefacto
         uses: actions/upload-artifact@v4
         with:
