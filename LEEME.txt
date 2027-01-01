@@ -1,4 +1,4 @@
-SACAR FOTOS DE iCLOUD 1.4
+SACAR FOTOS DE iCLOUD 1.4.1
 =========================
 
 Para qué sirve
@@ -75,10 +75,13 @@ ordenador. Si copias así, puede tardar muchísimo o fallar.
   Paso 1 sigue pudiendo hacerse. Antes de descargar comprueba que
   quepa en el disco; si no cabe todo, te ofrece descargar solo
   una parte que quepa, seguir con las ya descargadas o cancelar.
-- O a mano: selecciona las fotos y vídeos (puedes pulsar Ctrl+E
-  para seleccionar todo), haz clic derecho y pulsa «Mantener
-  siempre en este dispositivo» o «Descargar ahora». El texto exacto
-  puede variar. Espera a que termine antes de usar este programa.
+- O a mano, si tu Windows lo ofrece: selecciona las fotos y
+  vídeos (puedes pulsar Ctrl+E para seleccionar todo), haz clic
+  derecho y pulsa «Mantener siempre en este dispositivo» o
+  «Descargar ahora». En algunos Windows esa opción no sale, sobre
+  todo en carpetas normales de iCloud Drive: no es que lo hagas
+  mal. En ese caso usa «Descárgalas por mí» o copia forzando la
+  descarga en el Paso 1.
 - Una prueba sencilla: desconecta el wifi un momento y abre unas
   cuantas fotos y vídeos de la carpeta. Si se abren bien, están
   descargados. Vuelve a conectar el wifi después.
@@ -107,11 +110,12 @@ ejemplos y te deja elegir en un clic: «Descargarlas por mí» para
 que el programa marque «Mantener siempre en este dispositivo» por
 ti y espere a que iCloud descargue (opcional, con salidas para
 seguir con las ya descargadas o cancelar la espera si se atasca),
-abrir la carpeta de iCloud para marcarlo a mano, seguir
-igualmente, o cancelar sin tocar nada. Si sigues
-igualmente, Windows/iCloud intentará descargarlas al copiar: puede
-tardar mucho y alguna puede fallar; las que fallen se saltan y
-quedan en la lista final, y el resto sigue.
+«Copiar forzando la descarga», «Copiar solo las ya descargadas»,
+o cancelar sin tocar nada. Forzando, Windows/iCloud descarga cada
+archivo al leerlo para copiarlo: puede tardar según tu conexión;
+el que se atasque se salta tras una espera y queda en la lista
+final, y el resto sigue. Seguir, cancelar, salir y cerrar la
+ventana responden al instante aunque iCloud no responda.
 
 Lo que el programa no puede hacer por ti: instalar iCloud, iniciar
 sesión con tu cuenta de Apple o activar «Fotos de iCloud». Eso se
