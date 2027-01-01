@@ -246,6 +246,122 @@ def main():
           and sf.URL_ICLOUD_WINDOWS.startswith(
               "https://support.apple.com/"))
 
+    # --- v1.3: «Descargarlas por mí» opcional, atributos simulados ---
+    check("atributos_mantener pone PINNED y quita UNPINNED",
+          sf.atributos_mantener(sf.FILE_ATTRIBUTE_UNPINNED | 0x20)
+          == sf.FILE_ATTRIBUTE_PINNED | 0x20)
+    if os.name != "nt":
+        ok_marcar, motivo_marcar = sf.marcar_mantener_siempre(origen)
+        check("marcar fuera de Windows no falla, avisa",
+              not ok_marcar and "Windows" in motivo_marcar)
+    check("aviso sin descargar ofrece Descargarlas por mí opcional",
+          "Descargarlas por mí" in aviso and "opcional" in aviso)
+
+    nube2 = base / "Nube2"
+    (nube2 / "sub").mkdir(parents=True)
+    (nube2 / "a.jpg").write_bytes(b"a" * 100)
+    (nube2 / "sub" / "b.mov").write_bytes(b"b" * 100)
+    (nube2 / "ya.jpg").write_bytes(b"c" * 100)
+    estado_attrs = {
+        nube2 / "a.jpg": sf.FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS,
+        nube2 / "sub" / "b.mov": sf.FILE_ATTRIBUTE_OFFLINE,
+        nube2 / "ya.jpg": 0,
+    }
+    marcados = []
+
+    def marcar_fake(path, recursivo=False):
+        marcados.append((Path(path), recursivo))
+        return True, ""
+
+    def dormir_fake(_segundos):
+        # iCloud simulado: cada espera baja un archivo pendiente.
+        for ruta in list(estado_attrs):
+            if estado_attrs[ruta] & sf.ATRIBUTOS_SIN_DESCARGAR:
+                estado_attrs[ruta] = sf.FILE_ATTRIBUTE_PINNED
+                break
+
+    orig_attrs2 = sf.windows_file_attributes
+    try:
+        sf.windows_file_attributes = (
+            lambda path: estado_attrs.get(Path(path), 0))
+        progresos = []
+        res = sf.descargar_por_mi(
+            nube2, marcar=marcar_fake,
+            attrs_func=lambda path: estado_attrs.get(Path(path), 0),
+            dormir=dormir_fake,
+            progress=lambda quedan, total: progresos.append(
+                (quedan, total)))
+        check("descargar por mí completa con simulación",
+              res["estado"] == "descargadas" and not res["faltan"]
+              and res["pendientes_antes"] == 2)
+        check("descargar por mí marca raíz recursiva y pendientes",
+              (nube2, True) in marcados
+              and (nube2 / "a.jpg", False) in marcados
+              and (nube2 / "sub" / "b.mov", False) in marcados)
+        check("descargar por mí no marca lo ya descargado",
+              (nube2 / "ya.jpg", False) not in marcados)
+        check("descargar por mí progreso en cristiano",
+              progresos[0] == (2, 2) and progresos[-1] == (0, 2))
+        check("resumen descarga completa",
+              "ya están todas" in sf.resumen_descarga(res))
+
+        # Cancelar la espera: salida sin tocar nada, lista de faltan.
+        estado_attrs[nube2 / "a.jpg"] = (
+            sf.FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS)
+        res_cancel = sf.descargar_por_mi(
+            nube2, marcar=marcar_fake,
+            attrs_func=lambda path: estado_attrs.get(Path(path), 0),
+            dormir=lambda _s: None, cancelado=lambda: True)
+        check("cancelar espera devuelve faltan sin bloquear",
+              res_cancel["estado"] == "cancelado"
+              and res_cancel["cancelado"]
+              and res_cancel["faltan"] == [nube2 / "a.jpg"])
+        check("resumen cancelado ofrece seguir",
+              "seguir con las ya" in sf.resumen_descarga(res_cancel))
+
+        # Si no se puede marcar nada, vuelve enseguida sin esperar.
+        res_fallo = sf.descargar_por_mi(
+            nube2, marcar=lambda path, recursivo=False: (False, "no"),
+            attrs_func=lambda path: estado_attrs.get(Path(path), 0),
+            dormir=lambda _s: (_ for _ in ()).throw(
+                AssertionError("no debe esperar")))
+        check("si no se puede marcar no espera ni bloquea",
+              res_fallo["estado"] == "no_se_pudo_marcar"
+              and res_fallo["marcadas"] == 0
+              and len(res_fallo["errores"]) >= 1)
+        check("resumen fallo al marcar con salida",
+              "seguir" in sf.resumen_descarga(res_fallo)
+              and "No se ha borrado" in sf.resumen_descarga(res_fallo))
+
+        # Parte que quepa: solo marca lo que cabe, sin raíz recursiva.
+        estado_attrs[nube2 / "sub" / "b.mov"] = sf.FILE_ATTRIBUTE_OFFLINE
+        marcados.clear()
+        estado_parcial = dict(estado_attrs)
+        res_parcial = sf.descargar_por_mi(
+            nube2, marcar=marcar_fake, limite_bytes=150,
+            attrs_func=lambda path: sf.FILE_ATTRIBUTE_PINNED,
+            dormir=lambda _s: None)
+        check("descarga parcial solo la parte que cabe",
+              res_parcial["estado"] == "descargadas_parcial"
+              and res_parcial["parcial"]
+              and res_parcial["a_descargar"] == 1)
+        check("descarga parcial no marca raíz recursiva",
+              (nube2, True) not in marcados)
+        check("resumen parcial dice cuántas quedan",
+              "Quedan 1" in sf.resumen_descarga(res_parcial))
+
+        # Ya descargadas: no marca nada.
+        for ruta in list(estado_attrs):
+            estado_attrs[ruta] = 0
+        marcados.clear()
+        res_ya = sf.descargar_por_mi(
+            nube2, marcar=marcar_fake,
+            attrs_func=lambda path: 0, dormir=lambda _s: None)
+        check("ya descargadas no marca nada",
+              res_ya["estado"] == "ya_descargadas" and not marcados)
+    finally:
+        sf.windows_file_attributes = orig_attrs2
+
     print(f"\nCarpeta de prueba: {base}")
     if fallos:
         print(f"FALLOS ({len(fallos)}): {fallos}")
